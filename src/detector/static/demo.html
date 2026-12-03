@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI code detector: demo</title>
+<style>
+  :root { --ink: #1c2330; --muted: #5d6878; --line: #d5dae2; --bg: #f6f7f9; --accent: #2456c8;
+          --warn: #b3421f; --ok: #1f7a4d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 56px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 24px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; align-items: start; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 14px 0 6px; }
+  label:first-child { margin-top: 0; }
+  label span { font-weight: 400; color: var(--muted); }
+  select, textarea, input { width: 100%; padding: 9px 10px; border: 1px solid var(--line);
+    border-radius: 7px; font: inherit; color: inherit; background: #fff; }
+  textarea { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+  button { margin-top: 16px; padding: 10px 18px; border: 0; border-radius: 7px; cursor: pointer;
+    background: var(--accent); color: #fff; font: inherit; font-weight: 600; }
+  button:disabled { opacity: .6; cursor: default; }
+  .number { font-size: 44px; font-weight: 700; line-height: 1.1; }
+  .verdict { font-weight: 600; margin: 4px 0 2px; }
+  .flagged { color: var(--warn); } .clear { color: var(--ok); }
+  .muted { color: var(--muted); font-size: 13px; }
+  ul { padding-left: 18px; margin: 8px 0 0; } li { margin-bottom: 6px; }
+  h2 { font-size: 14px; margin: 18px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI code detector</h1>
+  <p class="lead">Paste a solution and see what the service answers. Nothing is stored.</p>
+  <div class="grid">
+    <section>
+      <label for="language">Language</label>
+      <select id="language"></select>
+      <label for="code">Code</label>
+      <textarea id="code" rows="16" spellcheck="false"></textarea>
+      <label for="key">API key <span>(only if the service requires one)</span></label>
+      <input id="key" type="password" autocomplete="off">
+      <button id="send">Analyze</button>
+    </section>
+    <section id="result" aria-live="polite">
+      <p class="muted">The answer will appear here.</p>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+
+fetch("/health").then((r) => r.json()).then((info) => {
+  for (const name of [...info.languages, "html", "css"]) $("language").append(new Option(name, name));
+  if (info.languages.includes("javascript")) $("language").value = "javascript";
+  document.querySelector(".lead").append(" Model: " + info.model_version + ".");
+});
+
+function show(data) {
+  const box = $("result");
+  box.replaceChildren();
+  if (!data.supported) {
+    box.append(el("p", "No verdict", "verdict"),
+      el("p", data.unsupported_reason === "too_short"
+        ? "The code is too short to judge." : "The model does not cover this language.", "muted"));
+    return;
+  }
+  box.append(el("div", Math.round(data.probability * 100) + "%", "number"),
+    el("p", data.flagged ? "Worth a conversation with the student" : "Nothing unusual",
+       "verdict " + (data.flagged ? "flagged" : "clear")),
+    el("p", "Estimated chance of AI authorship. Flagged from "
+       + Math.round(data.threshold * 100) + "%. This is a hint, not proof.", "muted"));
+  if (data.reasons.length) {
+    box.append(el("h2", "Why"));
+    const list = el("ul");
+    for (const reason of data.reasons) list.append(el("li", reason.text));
+    box.append(list);
+  }
+}
+
+$("send").addEventListener("click", async () => {
+  const button = $("send");
+  button.disabled = true;
+  const headers = {"Content-Type": "application/json"};
+  if ($("key").value) headers["X-API-Key"] = $("key").value;
+  try {
+    const response = await fetch("/v1/analyze", {
+      method: "POST", headers,
+      body: JSON.stringify({language: $("language").value, code: $("code").value}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "invalid request");
+    show(data);
+  } catch (error) {
+    $("result").replaceChildren(el("p", "Request failed: " + error.message, "verdict flagged"));
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

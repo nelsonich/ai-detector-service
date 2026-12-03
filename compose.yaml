@@ -1,0 +1,38 @@
+x-dev: &dev
+  build:
+    context: .
+    target: dev
+  profiles: [tools]
+  volumes:
+    - ./src:/app/src
+    - ./tests:/app/tests
+    - ./models:/app/models
+    - ./data:/app/data
+
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "8000:8000"
+    environment:
+      API_KEY: ${API_KEY:-}
+
+  train:
+    <<: *dev
+    command: python -m detector.train
+
+  test:
+    <<: *dev
+    command: sh -c "pytest -q -p no:cacheprovider && ruff check --no-cache ."
+
+  download:
+    image: curlimages/curl:latest
+    profiles: [tools]
+    user: root
+    entrypoint: sh
+    command: /app/scripts/download_data.sh
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./data:/app/data
