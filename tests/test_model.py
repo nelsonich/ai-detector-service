@@ -1,5 +1,6 @@
 import json
 import math
+from dataclasses import replace
 
 import pytest
 from samples import HUMAN_JS
@@ -47,3 +48,20 @@ def test_analyzer_refuses_what_the_model_cannot_judge(model):
     verdict = analyzer.analyze(HUMAN_JS, "javascript")
     assert verdict["supported"] and 0 <= verdict["probability"] <= 1
     assert verdict["reasons"] == [] or verdict["flagged"]
+
+
+def test_log_features_language_columns_and_thresholds(model):
+    extended = replace(model, features=(*model.features, "lang_javascript"),
+                       mean=(*model.mean, 0.5), scale=(*model.scale, 0.5),
+                       coef=(*model.coef, 1.0), human_median=(*model.human_median, 0.0),
+                       log_features=("n_identifiers",), language_features=("javascript",),
+                       thresholds=(("javascript", 0.7),))
+    values = {"blank_line_ratio": 0.1, "n_identifiers": math.e - 1}
+    _, shares = extended.score(values, "javascript")
+    assert shares["n_identifiers"] == pytest.approx(-0.5 * (1 - 10) / 5)
+    assert shares["lang_javascript"] == pytest.approx(1.0)
+    assert extended.score(values, "python")[1]["lang_javascript"] == pytest.approx(-1.0)
+    assert extended.threshold_for("javascript") == 0.7
+    assert extended.threshold_for("python") == model.threshold
+    assert all(r["feature"] != "lang_javascript"
+               for r in reasons.build(extended, values, shares))

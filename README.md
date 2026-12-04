@@ -104,7 +104,12 @@ docker compose run --rm train        # about 3 minutes
 `train` fits on the dataset's train part, picks the threshold on dev and reports on test. It
 writes `models/model.json` with the test numbers inside (`test_metrics`). Options:
 `--no-adversarial` trains without the adversarial code, `--chart-features` uses 10 features
-instead of 29, `--out` writes elsewhere (use `data/experiments/` for comparisons).
+instead of 29, `--log-counts` takes long-tailed counts as log(1 + x), `--language-feature` adds
+one 0/1 column per language, `--per-language-threshold` picks a threshold per language,
+`--classifier hgb` tries gradient boosting (metrics only, the service cannot load it),
+`--errors FILE` saves flagged human and missed AI dev samples for reading, `--out` writes
+elsewhere (use `data/experiments/` for comparisons). Every run reports dev and test; compare
+variants on dev.
 
 To score any labelled file of your own with the served model (one JSON object per line:
 `language`, `code`, `label` as `human` or `ai`, optional `group`):
