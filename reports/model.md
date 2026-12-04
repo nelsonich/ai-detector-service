@@ -1,43 +1,122 @@
 # Model report (Tatev)
 
-All variants are compared on **dev**; test is reported only for the final model and the
-served baseline. Threshold: at most 5% of human dev code flagged.
-Target: plain AI caught >= 22%, adversarial >= 34%.
+All variants are compared on **dev**. Thresholds: one per language, chosen on dev so that
+5% of human code is flagged, unless noted. Test is scored once, for the final model only,
+with `python -m detector.test_run`.
 
-## Runs
+Target set at the start: plain AI caught >= 22%, adversarial >= 34%, 5% of human code flagged.
+
+## Decision
+
+**Gradient boosting (HistGradientBoostingClassifier) on the 29 features, one threshold per
+language chosen on all human dev code** (`hgb-29f-1`).
+
+- It catches 61% of plain AI and 66% of adversarial AI on dev, against 15% and 35% for the
+  logistic regression served now, with the same 5% of human code flagged in every language.
+- Language columns (35 inputs) add +0.007 AUC and +2 points recall: below the agreed bar
+  (+0.01 AUC or +3 points), so the model keeps 29 features.
+- Thresholds chosen on competitive-programming human code only were rejected (see below).
+
+## Comparison (dev)
+
+`docker compose run --rm train python -m detector.compare`
+
+| Model | Thresholds on | AUC | Plain AI | Adversarial | Human flagged | FPR ATCODER | FPR CODEFORCES | FPR LEETCODE | FPR STARCODER | FPR TACO | FPR THEVAULT |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Random baseline (DummyClassifier) | all | 0.498 | 5% | 4% | 5% | 2% | 4% | 5% | 5% | 7% | 5% |
+| LR, 10 features, no adversarial | all | 0.741 | 16% | 21% | 5% | 6% | 15% | 1% | 13% | 0% | 1% |
+| LR, 10 features | all | 0.773 | 9% | 22% | 5% | 4% | 30% | 0% | 12% | 0% | 0% |
+| LR, 29 features, no adversarial | all | 0.771 | 22% | 26% | 5% | 6% | 10% | 2% | 13% | 0% | 2% |
+| LR, 29 features (served now) | all | 0.804 | 15% | 35% | 5% | 7% | 20% | 2% | 12% | 0% | 1% |
+| **HGB, 29 features (chosen)** | **all** | **0.926** | **61%** | **66%** | **5%** | **20%** | **2%** | **6%** | **12%** | **0%** | **2%** |
+| HGB, 29 features | cp only | 0.926 | 71% | 72% | 11% | 29% | 2% | 7% | 32% | 1% | 3% |
+| HGB, 35 inputs (29 + language) | all | 0.933 | 63% | 68% | 5% | 19% | 2% | 7% | 12% | 0% | 2% |
+| HGB, 35 inputs (29 + language) | cp only | 0.933 | 74% | 77% | 11% | 28% | 2% | 7% | 31% | 1% | 3% |
+
+### Chosen model per language (dev)
+
+| Language | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| c | 0.959 | 5% | 81% | 76% |
+| cpp | 0.940 | 5% | 74% | 72% |
+| csharp | 0.930 | 5% | 57% | 70% |
+| java | 0.917 | 5% | 57% | 65% |
+| javascript | 0.849 | 5% | 35% | 46% |
+| python | 0.943 | 5% | 66% | 68% |
+
+JavaScript stays the weakest language: about a third of plain AI and under half of
+adversarial AI is caught.
+
+## Other variants tried (logistic regression, dev, one common threshold)
+
+| Variant | AUC | Worst language (human flagged) | Plain AI | Adversarial |
+|---|---|---|---|---|
+| 29 features (served now) | 0.804 | 8% (javascript) | 14% | 34% |
+| + log of count features | 0.793 | 8% | 13% | 30% |
+| + language columns | 0.808 | 8% (c) | 15% | 36% |
+| + log + language | 0.797 | 7% | 14% | 32% |
+| + log + language, threshold per language | 0.797 | 5% | 15% | 32% |
+| + language, threshold per language | 0.808 | 5% | 16% | 35% |
+
+- Log transforms make the linear model worse: dropped.
+- Language columns help a little; thresholds per language bring every language to 5%.
+- No linear variant reaches the target for plain AI (best: 16%). One linear model cannot
+  catch plain and adversarial AI at once; gradient boosting can.
+
+## Checks
+
+**1. Per source.** HGB beats LR inside every source, so it does not just recognise the source
+(LR partly does: below chance inside Codeforces).
+
+| Source | LR 29 AUC | HGB 29 AUC |
+|---|---|---|
+| ATCODER | 0.787 | 0.887 |
+| CODEFORCES | 0.477 | 0.961 |
+| LEETCODE | 0.706 | 0.855 |
+| STARCODER | 0.648 | 0.823 |
+| TACO | 0.981 | 0.990 |
+| THEVAULT | 0.890 | 0.967 |
+
+**2. Length.** Without n_chars, n_lines, max_line_length and avg_line_length (measured on the
+35-input model) AUC goes from 0.933 to 0.926, plain AI from 63% to 60%, adversarial from 68%
+to 64%. The model did not mostly learn length.
+
+**3. Copies.** 58 of 28,629 test samples copy a training sample (whitespace ignored);
+without them the numbers do not change.
+
+**4. Reasons.** For 0.5% of flagged dev samples no single feature, set to its human median,
+lowers the probability by 0.01 or more: almost every flag can be explained to the teacher.
+
+## Threshold rule
+
+Thresholds chosen on competitive-programming human code only were tested because AtCoder
+human code is flagged at 20%. They make things worse: human code flagged rises to 11%
+overall, AtCoder to 29% and StarCoder to 32%. HGB scores Codeforces and TACO human code very
+low, so thresholds chosen on it are low and flag more of everything else. Recall rises only
+because the thresholds fall. Thresholds stay chosen on all human dev code.
+
+Risk to watch: AtCoder (20%) and StarCoder (12%) human code is flagged more often than 5%.
+AtCoder has only about 100 human dev samples, so the figure is noisy, but student code can
+look like AtCoder code. Sona's demo set is the check on code outside DroidCollection.
+
+## Final model
+
+TODO after Sona's data.py PR is merged:
 
 ```bash
-docker compose run --rm train python -m detector.train --out data/experiments/base.json
-docker compose run --rm train python -m detector.train --log-counts --out data/experiments/log.json
-docker compose run --rm train python -m detector.train --language-feature --out data/experiments/lang.json
-docker compose run --rm train python -m detector.train --log-counts --language-feature --out data/experiments/log-lang.json
-docker compose run --rm train python -m detector.train --classifier hgb --out data/experiments/hgb.json
-docker compose run --rm train python -m detector.train --classifier hgb --language-feature --out data/experiments/hgb-lang.json
-# best LR variant + one threshold per language, and the error review samples:
-docker compose run --rm train python -m detector.train --log-counts --language-feature \
-    --per-language-threshold --errors data/experiments/errors.jsonl --out data/experiments/final.json
+docker compose run --rm train python -m detector.train --no-language-feature --skip-test --golden tests/golden_predictions.json --errors data/experiments/errors-final.jsonl --out data/experiments/hgb-29f-1.json
 ```
 
-Each run prints two table rows (dev, test) to paste below.
+Test, run once by Nelson:
 
-## Comparison
+```bash
+docker compose run --rm train python -m detector.test_run data/experiments/hgb-29f-1.json --write
+```
 
-| Variant | Part | AUC | Human flagged | Worst language | Plain AI | Adversarial |
-|---|---|---|---|---|---|---|
-| served (lr-29f-2) | test | 0.805 | 5% | 9% (javascript) | 14% | 34% |
-| ... | dev | | | | | |
-
-"Worst language" is the highest share of human code flagged in any one language.
-
-## Gradient boosting
-
-Clear win or not (told Nelson at: ...). If it wins, the service needs a new loader in
-`model.py`; until then `--classifier hgb` writes metrics only.
-
-## Threshold per language
-
-| Language | Common threshold: human flagged | Own threshold | Human flagged | Plain AI | Adversarial |
-|---|---|---|---|---|---|
+| Model | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| hgb-29f-1, dev | TODO | 5% | TODO | TODO |
+| hgb-29f-1, test | TODO | TODO | TODO | TODO |
 
 ## Sona's demo set
 
@@ -45,12 +124,58 @@ Clear win or not (told Nelson at: ...). If it wins, the service needs a new load
 docker compose run --rm train python -m detector.evaluate data/demo.jsonl
 ```
 
+TODO (needs the HGB loader in the service).
+
 | Group | n | Flagged | AUC |
 |---|---|---|---|
+| TODO | | | |
 
 ## Error review
 
-From `data/experiments/errors.jsonl` (20 flagged human, 20 missed AI; dev, random).
+20 flagged human and 20 missed AI dev samples, picked at random
+(`data/experiments/errors-29f.jsonl`, HGB 29 features, thresholds per language).
+Numbers in brackets are line numbers in that file.
+
+**Flagged human code** (14 GitHub, 6 competitive programming; C++ 6, Java 4, C# 4,
+Python 4, JavaScript 2; probability 0.72–0.96):
+
+- Tidy, conventional code: even 4-space indents, descriptive names, standard structure.
+  Plain data classes with a constructor and getters (2, 9), a Unity script (19), model
+  classes (16), IDE-formatted Java (8). Well-formatted human code looks like AI code.
+- Many explanatory comments: doc comments on every method (3), a comment before every step
+  (7, 11), long instruction blocks (16), banner comments (5). A high comment share pushes
+  towards AI.
+- Very short LeetCode solutions in `class Solution` form (13, 15: 3–6 lines; also 1, 4).
+  Short code carries little evidence, and AI solutions in this exact form are common.
+- Long descriptive names (4: `no_of_elements`, `new_part_from_here`; 18).
+
+**Missed AI code** (13 plain, 7 adversarial; JavaScript 8, Java 5, Python 3, C++ 2, C# 2;
+probability 0.04–0.81):
+
+- Short textbook solutions to competitive problems (24 binary search, 28, 32, 36): the
+  shortest correct solution looks the same whoever writes it (probability 0.13–0.33).
+- Boilerplate whose shape is set by a framework: `setup.py` (29), a React entry file (21),
+  getters and setters (23), a `module.exports` config (34), a Jest test file (40).
+- Adversarial code with human habits: tab indentation (37, probability 0.04), `var` and
+  unused variables (22), awkward comments ("It's purpose", 30), a missing final brace (25, 39).
+- Unfinished stubs with placeholder comments (33 "write code here", 40).
+- JavaScript is 8 of the 20, in line with its low recall (35% plain, 46% adversarial).
+
+**What this means for the service**
+
+- The false flags that matter most are careful students: tidy, well-commented code and
+  very short solutions. The teacher's text should say this plainly, and very short code
+  might deserve a weaker wording or no verdict.
+- Short standard solutions and framework boilerplate cannot be told apart by style; no
+  feature change will fix that.
+
+**Data notes (for data.py)**
+
+- Human C++ code from GitHub has the contents of angle brackets removed
+  (3, 10, 20: `#include ` with nothing after it, `vector     Fields;`).
+- 12 of the 13 missed plain-AI samples end with a newline; none of the 20 flagged human and
+  none of the 7 adversarial samples do. The features barely see this (lines are split with
+  `splitlines`), but it should be checked across the dataset before a feature picks it up.
 
 - Flagged human code shares: ...
 - Missed AI code shares: ...
