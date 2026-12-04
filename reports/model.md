@@ -101,11 +101,16 @@ look like AtCoder code. Sona's demo set is the check on code outside DroidCollec
 
 ## Final model
 
-TODO after Sona's data.py PR is merged:
+`hgb-29f-1`: gradient boosting on the 29 features, one threshold per language chosen on all
+human dev code, trained after Sona's data PR (data unchanged) without loading test:
 
 ```bash
 docker compose run --rm train python -m detector.train --no-language-feature --skip-test --golden tests/golden_predictions.json --errors data/experiments/errors-final.jsonl --out data/experiments/hgb-29f-1.json
 ```
+
+Thresholds: c 0.6458, cpp 0.7151, csharp 0.768, java 0.7961, javascript 0.8145,
+python 0.8084. The exported trees give sklearn's probabilities exactly on dev (largest gap
+0.0); `tests/golden_predictions.json` holds 200 dev samples for the service's loader.
 
 Test, run once by Nelson:
 
@@ -115,21 +120,36 @@ docker compose run --rm train python -m detector.test_run data/experiments/hgb-2
 
 | Model | AUC | Human flagged | Plain AI | Adversarial |
 |---|---|---|---|---|
-| hgb-29f-1, dev | TODO | 5% | TODO | TODO |
+| hgb-29f-1, dev | 0.926 | 5% (every language) | 61% | 66% |
 | hgb-29f-1, test | TODO | TODO | TODO | TODO |
 
 ## Sona's demo set
 
+60 samples picked by `python -m detector.demo_set` from the dev part: GitHub code of 20–60
+lines in JavaScript and Python, 20 human, 20 plain AI, 20 AI asked to write like a human.
+Scored with the model file, before the service can load it:
+
 ```bash
-docker compose run --rm train python -m detector.evaluate data/demo.jsonl
+docker compose run --rm train python -m detector.test_run data/experiments/hgb-29f-1.json --samples data/demo.jsonl
 ```
 
-TODO (needs the HGB loader in the service).
+| Model | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| LR, served now (lr-29f-2) | 0.686 | 20% (4 of 20) | 5% (1 of 20) | 20% (4 of 20) |
+| **hgb-29f-1** | **0.849** | **15% (3 of 20)** | **60% (12 of 20)** | **45% (9 of 20)** |
 
-| Group | n | Flagged | AUC |
-|---|---|---|---|
-| TODO | | | |
+| hgb-29f-1 by language | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| javascript | 0.835 | 10% | 40% | 40% |
+| python | 0.855 | 20% | 80% | 50% |
 
+- The new model catches far more AI on the demo set than the served one (12 of 20 plain AI
+  instead of 1) and flags fewer human samples.
+- Human code is flagged at 15%, not 5%. Readable mid-length GitHub code is flagged more
+  often than average, as StarCoder (12%) and AtCoder (20%) showed on dev.
+- With 20 samples per group the numbers are very uncertain (3 of 20 flagged is consistent
+  with anything from about 3% to 38%). The demo set comes from dev, where the thresholds were
+  chosen, so it shows behaviour, not an independent measurement.
 ## Error review
 
 20 flagged human and 20 missed AI dev samples, picked at random
