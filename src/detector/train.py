@@ -1,22 +1,20 @@
 """Train the model: ``python -m detector.train``.
 
-Steps: balanced samples of DroidCollection's train, dev and test parts -> cleaning ->
-features -> classifier on train -> threshold on dev (at most ``--max-fpr`` of human code
-flagged) -> report on dev and test. Compare variants on dev; test is for the final model.
-Writes ``models/model.json`` with the dev and test numbers.
+Steps: balanced samples of DroidCollection's train and dev parts -> cleaning -> features ->
+classifier on train -> one threshold per language on dev (at most ``--max-fpr`` of human
+code flagged) -> report on dev. The test part is not loaded: it is scored once, for the
+final model, with ``python -m detector.test_run`` (or here with ``--with-test``).
 
-Defaults give the served model: gradient boosting (trees exported to JSON), one 0/1 column
-per language, one threshold per language, and ``tests/golden_predictions.json``.
+Defaults give the served model: gradient boosting on the 29 features, trees exported to
+``models/model.json``, and ``tests/golden_predictions.json`` for the service's tests.
 Variants (combine freely, write experiments with ``--out data/experiments/<name>.json``):
-``--classifier lr`` trains the logistic regression, ``--no-language-feature`` and
-``--no-per-language-threshold`` switch those off, ``--log-counts`` takes long-tailed counts
-as log(1 + x), ``--drop-features``
-leaves features out, ``--errors`` saves flagged human and missed AI dev samples for reading,
-``--golden`` writes dev samples with sklearn's probabilities for the service's tests,
+``--classifier lr`` trains the logistic regression, ``--language-feature`` adds one 0/1
+column per language, ``--no-per-language-threshold`` uses one threshold, ``--log-counts``
+takes long-tailed counts as log(1 + x), ``--drop-features`` leaves features out,
+``--errors`` saves flagged human and missed AI dev samples for reading,
 ``--threshold-origin cp`` chooses the thresholds on competitive-programming human code only.
 
-Every run also prints dev results per dataset source, the number of test samples that copy
-a training sample (and test results without them), and the share of flagged dev samples
+Every run also prints dev results per dataset source and the share of flagged dev samples
 for which no single feature explains the flag.
 """
 
@@ -36,7 +34,7 @@ from sklearn.preprocessing import StandardScaler
 
 from detector import data
 from detector.features import FeatureExtractor
-from detector.model import DEFAULT_PATH, LANGUAGE_PREFIX
+from detector.model import DEFAULT_PATH
 
 # A smaller set chosen in the research repository from feature charts (``--chart-features``).
 CHART_FEATURES = ["blank_line_ratio", "tab_indent_ratio", "avg_cyclomatic_complexity",
@@ -50,6 +48,7 @@ COUNT_FEATURES = ["n_chars", "n_lines", "avg_line_length", "max_line_length", "a
                   "avg_function_lines", "n_identifiers", "avg_identifier_length"]
 # Version: kind, number of model inputs, release (lr-29f-2 is the first served model).
 RELEASES = {"lr": 2, "hgb": 1}
+LANGUAGE_PREFIX = "lang_"
 GOLDEN_PATH = Path("tests/golden_predictions.json")
 SIZE_FEATURES = ["n_chars", "n_lines", "max_line_length", "avg_line_length"]
 ERRORS_PER_SIDE = 20
@@ -70,7 +69,11 @@ def extract_features(frame: pd.DataFrame) -> pd.DataFrame:
 
 def design(features: pd.DataFrame, languages: pd.Series, names: list[str],
            log_features: list[str], language_features: list[str]) -> pd.DataFrame:
-    """The matrix the classifier sees; the same steps as ``Model.inputs`` in the service."""
+    """The matrix the classifier sees.
+
+    The service takes the plain features only: a model with log features or language
+    columns is an experiment and cannot be served.
+    """
     out = features[names].astype(float).copy()
     for name in log_features:
         out[name] = np.log1p(out[name].clip(lower=0))
@@ -253,7 +256,7 @@ def main() -> None:
                         help="directory with the DroidCollection parquet files")
     parser.add_argument("--out", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--version", default=None,
-                        help="default: <kind>-<inputs>f-<release>, e.g. hgb-35f-1")
+                        help="default: <kind>-<inputs>f-<release>, e.g. hgb-29f-1")
     parser.add_argument("--name", default=None, help="variant name in the printed table rows")
     parser.add_argument("--per-group", type=int, default=5000,
                         help="plain AI samples per language and origin in train")
@@ -268,7 +271,8 @@ def main() -> None:
     parser.add_argument("--log-counts", action="store_true",
                         help="take long-tailed count features as log(1 + x)")
     parser.add_argument("--language-feature", action=argparse.BooleanOptionalAction,
-                        default=True, help="add one 0/1 column per language")
+                        default=False,
+                        help="add one 0/1 column per language (experiment, not servable)")
     parser.add_argument("--per-language-threshold", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="choose the threshold on dev separately for every language")
@@ -282,9 +286,10 @@ def main() -> None:
     parser.add_argument("--golden", type=Path, default=None,
                         help="write dev samples with sklearn's probabilities here "
                              f"(default: {GOLDEN_PATH} when writing the served model)")
-    parser.add_argument("--skip-test", action="store_true",
-                        help="do not load or score the test part (test_metrics: null); "
-                             "score it once later with python -m detector.test_run")
+    parser.add_argument("--with-test", action="store_true",
+                        help="also score the test part; by default it is not loaded "
+                             "(test_metrics: null) and is scored once, at the end, with "
+                             "python -m detector.test_run")
     parser.add_argument("--max-fpr", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -294,8 +299,8 @@ def main() -> None:
     train = data.load_droid(args.data, data.TRAIN, args.per_group, args.seed,
                             adversarial=not args.no_adversarial)
     dev = data.load_droid(args.data, data.DEV, args.eval_per_group, args.seed)
-    test = (None if args.skip_test
-            else data.load_droid(args.data, data.TEST, args.eval_per_group, args.seed))
+    test = (data.load_droid(args.data, data.TEST, args.eval_per_group, args.seed)
+            if args.with_test else None)
 
     raw_train, raw_dev = extract_features(train), extract_features(dev)
     names = CHART_FEATURES if args.chart_features else list(raw_train.columns)

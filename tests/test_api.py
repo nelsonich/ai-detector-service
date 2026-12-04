@@ -15,6 +15,7 @@ def client(monkeypatch):
 def test_health_names_the_model(client):
     body = client.get("/health").json()
     assert body["status"] == "ok" and "javascript" in body["languages"]
+    assert set(body["thresholds"]) == set(body["languages"])
 
 
 def test_analyze_returns_a_verdict(client):

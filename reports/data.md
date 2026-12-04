@@ -73,12 +73,12 @@ Counted on the whole train part, before sampling.
 ## Can length alone tell AI from human?
 
 A logistic regression that sees only `n_chars` and `n_lines`, trained on train,
-against the served model (`lr-29f-2`). AUC on dev; 0.5 is a coin toss.
+against the served model (`hgb-29f-1`). AUC on dev; 0.5 is a coin toss.
 
 | Model | All AI | Plain AI | Adversarial AI |
 |---|---|---|---|
 | Length only | 0.476 | 0.504 | 0.438 |
-| Served model `lr-29f-2` | 0.804 | 0.795 | 0.816 |
+| Served model `hgb-29f-1` | 0.926 | 0.925 | 0.927 |
 
 Length alone is about as good as a coin toss, so the model's result does
 not come from code size.
@@ -86,20 +86,20 @@ not come from code size.
 ## AI-refined code
 
 `MACHINE_REFINED` is human code rewritten by AI. It is not in the training sample.
-Share flagged by the served model (`lr-29f-2`) on dev:
+Share flagged by the served model (`hgb-29f-1`) on dev:
 
 | Code | Samples | Flagged |
 |---|---|---|
 | Human | 14,284 | 5.0% |
-| AI, plain | 8,204 | 13.6% |
-| AI, adversarial | 6,103 | 34.2% |
-| **AI-refined** | 12,466 | **22.5%** |
+| AI, plain | 8,204 | 60.7% |
+| AI, adversarial | 6,103 | 66.3% |
+| **AI-refined** | 12,466 | **60.6%** |
 
 | AI-refined, by language | Samples | Flagged |
 |---|---|---|
-| c | 573 | 18.3% |
-| cpp | 851 | 18.8% |
-| csharp | 1,604 | 12.8% |
-| java | 3,785 | 20.6% |
-| javascript | 1,063 | 17.6% |
-| python | 4,590 | 29.7% |
+| c | 573 | 76.6% |
+| cpp | 851 | 71.9% |
+| csharp | 1,604 | 62.8% |
+| java | 3,785 | 56.8% |
+| javascript | 1,063 | 30.1% |
+| python | 4,590 | 66.1% |

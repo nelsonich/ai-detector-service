@@ -40,13 +40,16 @@ class Reason(BaseModel):
 
 
 class AnalyzeResponse(BaseModel):
-    """The verdict. ``probability`` is null when ``supported`` is false."""
+    """The verdict. ``probability`` is null when ``supported`` is false.
+
+    ``threshold`` belongs to the language; it is null for a language the model does not cover.
+    """
 
     supported: bool
     unsupported_reason: str | None
     probability: float | None
     flagged: bool
-    threshold: float
+    threshold: float | None
     reasons: list[Reason]
     model_version: str
 
@@ -70,10 +73,10 @@ app = FastAPI(title="AI code detector", version="0.1.0", lifespan=lifespan)
 
 @app.get("/health")
 def health(request: Request) -> dict:
-    """Report the loaded model and the languages it can judge."""
+    """Report the loaded model, its languages and the threshold of each."""
     model = request.app.state.analyzer.model
     return {"status": "ok", "model_version": model.version, "languages": model.languages,
-            "threshold": model.threshold}
+            "thresholds": model.thresholds}
 
 
 @app.post("/v1/analyze", dependencies=[Depends(check_api_key)])

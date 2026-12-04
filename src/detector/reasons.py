@@ -1,8 +1,13 @@
 """Human-readable reasons behind a flag: the features that pushed the score towards AI."""
 
+import numpy as np
+
 from detector.model import Model
 
 MAX_REASONS = 3
+# A feature is a reason when the typical human value in its place lowers the probability
+# by at least this much.
+MIN_DROP = 0.01
 # Feature -> (what the teacher reads, how the number is shown).
 LABELS = {
     "blank_line_ratio": ("Share of blank lines", "percent"),
@@ -41,16 +46,26 @@ def _show(value: float, kind: str) -> str:
     return f"{value:.0%}" if kind == "percent" else f"{value:.2f}".rstrip("0").rstrip(".")
 
 
-def build(model: Model, values: dict[str, float], shares: dict[str, float]) -> list[dict]:
-    """Return up to ``MAX_REASONS`` features with the largest push towards AI.
+def drops(model: Model, values: dict[str, float], probability: float) -> dict[str, float]:
+    """How much the probability falls when one feature takes its typical human value.
 
-    A feature equal to the typical human value is skipped: it would explain nothing, and so
-    is the language column, which says nothing about how the code is written.
+    Works for any model: it only asks the model for probabilities. A feature already at
+    the typical value is left out: it would explain nothing.
     """
-    medians = dict(zip(model.features, model.human_median))
-    ranked = sorted((name for name in shares
-                     if name in values and shares[name] > 0 and values[name] != medians[name]),
-                    key=shares.get, reverse=True)[:MAX_REASONS]
+    x = model.vector(values)
+    differs = np.flatnonzero(x != model.human_median)
+    rows = np.repeat(x[None, :], len(differs), axis=0)
+    rows[np.arange(len(differs)), differs] = model.human_median[differs]
+    fall = probability - model.probabilities(rows) if len(differs) else []
+    return {model.features[i]: float(drop) for i, drop in zip(differs, fall)}
+
+
+def build(model: Model, values: dict[str, float], probability: float) -> list[dict]:
+    """Return up to ``MAX_REASONS`` features that pushed the probability up the most."""
+    fall = drops(model, values, probability)
+    ranked = sorted((name for name in fall if fall[name] >= MIN_DROP),
+                    key=fall.get, reverse=True)[:MAX_REASONS]
+    medians = dict(zip(model.features, model.human_median.tolist()))
     reasons = []
     for name in ranked:
         label, kind = LABELS.get(name, (name, "number"))

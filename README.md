@@ -49,24 +49,25 @@ by the current model, so clients need not change when a later model starts using
 {
   "supported": true,
   "unsupported_reason": null,
-  "probability": 0.81,
+  "probability": 0.89,
   "flagged": true,
-  "threshold": 0.80,
+  "threshold": 0.81,
   "reasons": [
     {"feature": "blank_line_ratio", "value": 0.21, "typical_human": 0.08,
      "text": "Share of blank lines: 21%, higher than in typical human code (8%)"}
   ],
-  "model_version": "lr-29f-2"
+  "model_version": "hgb-29f-1"
 }
 ```
 
-- `flagged` is true when `probability` reaches `threshold`. The threshold is set so that about
-  5% of human code is flagged.
-- `reasons` (at most three) are filled only for flagged code.
+- `flagged` is true when `probability` reaches `threshold`. Every language has its own
+  threshold, set so that about 5% of human code in that language is flagged.
+- `reasons` (at most three) are filled only for flagged code. A reason is a feature that,
+  replaced by its typical human value, lowers the probability by 0.01 or more.
 - `supported: false` means no verdict: the model does not cover the language (HTML and CSS
-  included) or the code is shorter than 50 characters.
+  included; `threshold` is then null) or the code is shorter than 50 characters.
 
-`GET /health` returns the loaded model, its languages and threshold.
+`GET /health` returns the loaded model, its languages and the threshold of each.
 
 ## How it works
 
@@ -79,9 +80,11 @@ code -> prepare.py -> features/ -> model.py -> reasons.py -> answer
 | `src/detector/prepare.py` | Normalises code the same way in training and in the service |
 | `src/detector/features/` | Numeric features of code (layout, comments, structure, names) |
 | `src/detector/data.py` | Loads and cleans training data, makes the train/val/test split |
-| `src/detector/train.py` | Trains the logistic regression, picks the threshold, writes the model |
-| `src/detector/model.py` | Loads the model (plain JSON) and scores features |
-| `src/detector/reasons.py` | Turns the model's arithmetic into sentences for the teacher |
+| `src/detector/train.py` | Trains the model, picks the thresholds on dev, writes the model file |
+| `src/detector/compare.py` | Compares model variants on dev in one table |
+| `src/detector/test_run.py` | Scores a model file on the test part, once, at the end |
+| `src/detector/model.py` | Loads the model (plain JSON: logistic regression or boosted trees) and scores features |
+| `src/detector/reasons.py` | Finds the features behind a flag and words them for the teacher |
 | `src/detector/analyzer.py` | Ties the steps together |
 | `src/detector/api.py` | The HTTP API |
 | `src/detector/evaluate.py` | Scores a local file of labelled samples |
@@ -89,9 +92,11 @@ code -> prepare.py -> features/ -> model.py -> reasons.py -> answer
 | `src/detector/demo_set.py` | Picks 60 dev samples into `data/demo.jsonl` for the demo |
 | `src/detector/static/demo.html` | The try-it-by-hand page |
 
-The model is a JSON file with coefficients, so the service needs neither scikit-learn nor
-pickle. Features come from one module for training and serving, and
-`tests/test_features.py` checks them against values computed by the research code.
+The model is a JSON file with the trees as plain lists, so the service needs neither
+scikit-learn nor pickle. `tests/golden_predictions.json` holds 200 dev samples with
+scikit-learn's probabilities, and the tests check that the service gives the same ones.
+Features come from one module for training and serving, and `tests/test_features.py` checks
+them against values computed by the research code.
 
 ## Training
 
@@ -103,18 +108,15 @@ docker compose run --rm download     # 650 MB into data/droid/, once
 docker compose run --rm train        # about 3 minutes
 ```
 
-`train` fits on the dataset's train part, picks the thresholds on dev and reports on dev and
-test. By default it trains gradient boosting with one 0/1 column per language and one
-threshold per language, writes `models/model.json` (`"kind": "hgb"`, the trees as plain lists,
-dev and test numbers inside) and `tests/golden_predictions.json` (200 dev samples with
-sklearn's probabilities, which the service must reproduce). Options: `--classifier lr` for the
-logistic regression, `--no-language-feature`, `--no-per-language-threshold`, `--log-counts`
-(long-tailed counts as log(1 + x)), `--drop-features` (`size` = the four length features),
-`--no-adversarial`, `--chart-features`, `--errors FILE` (flagged human and missed AI dev
-samples to read), `--out` (use `data/experiments/` for comparisons). Every run also prints dev
-results per source and language, and test results without test samples that copy a training
-sample. Compare variants on dev; pass `--skip-test` so training never sees test
-(`test_metrics` stays null).
+`train` fits on the dataset's train part and picks one threshold per language on dev. It
+does not load the test part. By default it trains the served model, gradient boosting on the
+29 features, and writes `models/model.json` (`"kind": "hgb"`, dev numbers inside) and
+`tests/golden_predictions.json`. Options for experiments: `--classifier lr` for the logistic
+regression, `--language-feature`, `--no-per-language-threshold`, `--log-counts`,
+`--drop-features` (`size` = the four length features), `--no-adversarial`,
+`--chart-features`, `--errors FILE` (flagged human and missed AI dev samples to read),
+`--out` (use `data/experiments/`). A model with log features or language columns is an
+experiment: the service refuses to load it.
 
 ```bash
 docker compose run --rm train python -m detector.compare            # all variants, one dev table
@@ -135,24 +137,27 @@ docker compose run --rm train python -m detector.evaluate data/my_samples.jsonl
 
 ## Results so far
 
-Trained on 152,752 samples (76,365 human, 45,561 plain AI, 30,826 adversarial). Test part:
-14,310 human, 8,231 plain AI and 6,088 adversarial samples. The threshold lets about 5% of
-human code be flagged.
+Trained on 152,752 samples (76,365 human, 45,561 plain AI, 30,826 adversarial). Numbers
+below are on the dev part, with 5% of human code flagged in every language. The test part is
+scored once, for the final model; its numbers go here after that run.
 
 | Model | AUC | AI caught: plain | AI caught: adversarial |
 |---|---|---|---|
-| 10 features, trained without adversarial | 0.74 | 16% | 20% |
-| 10 features, trained with adversarial | 0.78 | 8% | 21% |
-| 29 features, trained without adversarial | 0.77 | 22% | 24% |
-| **29 features, trained with adversarial (served)** | **0.80** | **14%** | **34%** |
+| Code length only (`n_chars`, `n_lines`) | 0.48 | – | – |
+| Logistic regression, 10 features | 0.77 | 9% | 22% |
+| Logistic regression, 29 features | 0.80 | 15% | 35% |
+| **Gradient boosting, 29 features (served, `hgb-29f-1`)** | **0.93** | **61%** | **66%** |
 
-- Training on adversarial code helps against it (24% to 34%) and costs on plain AI (22% to
-  14%): one linear model cannot do both well. Overall it catches the same share, 22%.
-- JavaScript is the weakest language for the served model: AUC 0.71, 9% of human code
-  flagged, 12% of plain and 32% of adversarial AI caught.
-- Adversarial code exists almost only for GitHub-style code, not for competitive programming.
+- One linear model cannot catch plain and adversarial AI at once; gradient boosting can.
+- JavaScript is the weakest language: AUC 0.85, 35% of plain and 46% of adversarial AI caught.
+- Human code from AtCoder (20%) and StarCoder (12%) is flagged more often than 5%.
+- In the dataset, human C and C++ code from GitHub has the contents of angle brackets
+  removed (15% of samples have an empty `#include`), so the C and C++ numbers may flatter
+  the model.
 - The numbers describe code like DroidCollection's. How the model behaves on a client's own
   code has to be measured on that code.
+
+Details: `reports/model.md` (model) and `reports/data.md` (data).
 
 ## Who does what
 
