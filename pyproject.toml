@@ -30,6 +30,7 @@ train = [
     "pandas>=2.2",
     "pyarrow>=17",
     "scikit-learn>=1.5",
+    "matplotlib>=3.9",
 ]
 dev = [
     "pytest>=8.3",
