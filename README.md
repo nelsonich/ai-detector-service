@@ -101,15 +101,17 @@ docker compose run --rm download     # 650 MB into data/droid/, once
 docker compose run --rm train        # about 3 minutes
 ```
 
-`train` fits on the dataset's train part, picks the threshold on dev and reports on test. It
-writes `models/model.json` with the test numbers inside (`test_metrics`). Options:
-`--no-adversarial` trains without the adversarial code, `--chart-features` uses 10 features
-instead of 29, `--log-counts` takes long-tailed counts as log(1 + x), `--language-feature` adds
-one 0/1 column per language, `--per-language-threshold` picks a threshold per language,
-`--classifier hgb` tries gradient boosting (metrics only, the service cannot load it),
-`--errors FILE` saves flagged human and missed AI dev samples for reading, `--out` writes
-elsewhere (use `data/experiments/` for comparisons). Every run reports dev and test; compare
-variants on dev.
+`train` fits on the dataset's train part, picks the thresholds on dev and reports on dev and
+test. By default it trains gradient boosting with one 0/1 column per language and one
+threshold per language, writes `models/model.json` (`"kind": "hgb"`, the trees as plain lists,
+dev and test numbers inside) and `tests/golden_predictions.json` (200 dev samples with
+sklearn's probabilities, which the service must reproduce). Options: `--classifier lr` for the
+logistic regression, `--no-language-feature`, `--no-per-language-threshold`, `--log-counts`
+(long-tailed counts as log(1 + x)), `--drop-features` (`size` = the four length features),
+`--no-adversarial`, `--chart-features`, `--errors FILE` (flagged human and missed AI dev
+samples to read), `--out` (use `data/experiments/` for comparisons). Every run also prints dev
+results per source and language, and test results without test samples that copy a training
+sample. Compare variants on dev.
 
 To score any labelled file of your own with the served model (one JSON object per line:
 `language`, `code`, `label` as `human` or `ai`, optional `group`):

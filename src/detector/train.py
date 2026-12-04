@@ -5,10 +5,12 @@ features -> classifier on train -> threshold on dev (at most ``--max-fpr`` of hu
 flagged) -> report on dev and test. Compare variants on dev; test is for the final model.
 Writes ``models/model.json`` with the dev and test numbers.
 
+Defaults give the served model: gradient boosting (trees exported to JSON), one 0/1 column
+per language, one threshold per language, and ``tests/golden_predictions.json``.
 Variants (combine freely, write experiments with ``--out data/experiments/<name>.json``):
-``--log-counts`` takes long-tailed counts as log(1 + x), ``--language-feature`` adds one 0/1
-column per language, ``--per-language-threshold`` picks a threshold per language,
-``--classifier hgb`` trains gradient boosting and exports its trees, ``--drop-features``
+``--classifier lr`` trains the logistic regression, ``--no-language-feature`` and
+``--no-per-language-threshold`` switch those off, ``--log-counts`` takes long-tailed counts
+as log(1 + x), ``--drop-features``
 leaves features out, ``--errors`` saves flagged human and missed AI dev samples for reading,
 ``--golden`` writes dev samples with sklearn's probabilities for the service's tests.
 
@@ -45,7 +47,9 @@ COUNT_FEATURES = ["n_chars", "n_lines", "avg_line_length", "max_line_length", "a
                   "indent_std", "max_nesting_depth", "avg_nesting_depth",
                   "avg_cyclomatic_complexity", "max_cyclomatic_complexity",
                   "avg_function_lines", "n_identifiers", "avg_identifier_length"]
-VERSIONS = {"lr": "lr-29f-2", "hgb": "hgb-29f-1"}
+# Version: kind, number of model inputs, release (lr-29f-2 is the first served model).
+RELEASES = {"lr": 2, "hgb": 1}
+GOLDEN_PATH = Path("tests/golden_predictions.json")
 SIZE_FEATURES = ["n_chars", "n_lines", "max_line_length", "avg_line_length"]
 ERRORS_PER_SIDE = 20
 GOLDEN_SAMPLES = 200
@@ -247,7 +251,8 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data/droid"),
                         help="directory with the DroidCollection parquet files")
     parser.add_argument("--out", type=Path, default=DEFAULT_PATH)
-    parser.add_argument("--version", default=None, help="default: lr-29f-2 or hgb-29f-1")
+    parser.add_argument("--version", default=None,
+                        help="default: <kind>-<inputs>f-<release>, e.g. hgb-35f-1")
     parser.add_argument("--name", default=None, help="variant name in the printed table rows")
     parser.add_argument("--per-group", type=int, default=5000,
                         help="plain AI samples per language and origin in train")
@@ -261,21 +266,23 @@ def main() -> None:
                              + ",".join(SIZE_FEATURES))
     parser.add_argument("--log-counts", action="store_true",
                         help="take long-tailed count features as log(1 + x)")
-    parser.add_argument("--language-feature", action="store_true",
-                        help="add one 0/1 column per language")
-    parser.add_argument("--per-language-threshold", action="store_true",
+    parser.add_argument("--language-feature", action=argparse.BooleanOptionalAction,
+                        default=True, help="add one 0/1 column per language")
+    parser.add_argument("--per-language-threshold", action=argparse.BooleanOptionalAction,
+                        default=True,
                         help="choose the threshold on dev separately for every language")
-    parser.add_argument("--classifier", choices=["lr", "hgb"], default="lr",
+    parser.add_argument("--classifier", choices=["lr", "hgb"], default="hgb",
                         help="lr: logistic regression; hgb: gradient boosting (trees exported)")
     parser.add_argument("--errors", type=Path, default=None,
                         help="write flagged human and missed AI dev samples here (data/...)")
     parser.add_argument("--golden", type=Path, default=None,
                         help="write dev samples with sklearn's probabilities here "
-                             "(tests/golden_predictions.json)")
+                             f"(default: {GOLDEN_PATH} when writing the served model)")
     parser.add_argument("--max-fpr", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    version = args.version or VERSIONS[args.classifier]
+    if args.golden is None and args.out == DEFAULT_PATH:
+        args.golden = GOLDEN_PATH
 
     train = data.load_droid(args.data, data.TRAIN, args.per_group, args.seed,
                             adversarial=not args.no_adversarial)
@@ -300,6 +307,8 @@ def main() -> None:
 
     x_train, x_dev, x_test = matrix(train, raw_train), matrix(dev, raw_dev), matrix(test, raw_test)
     columns = names + [LANGUAGE_PREFIX + language for language in language_features]
+    version = (args.version
+               or f"{args.classifier}-{len(columns)}f-{RELEASES[args.classifier]}")
     is_human = (train["kind"] == data.HUMAN).to_numpy()
     scaler, classifier = fit(x_train, ~is_human, args.classifier, args.seed)
 
