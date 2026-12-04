@@ -1,74 +1,121 @@
-"""The served model: a logistic regression stored as plain JSON (no pickle, no sklearn).
+"""The served model, stored as plain JSON (no pickle, no sklearn).
 
-Optional parts, all absent in older model files:
-
-- ``log_features``: features taken as ``log(1 + x)`` before scaling (long-tailed counts);
-- ``language_features``: languages that get a 0/1 column named ``lang_<language>``;
-- ``thresholds``: one threshold per language; ``threshold`` is used for the rest.
+Two kinds, both written by ``detector.train``: ``lr`` is a logistic regression (mean, scale,
+coef, intercept), ``hgb`` is gradient boosting (a baseline and trees as parallel lists).
+Each carries one threshold per language and the typical human value of every feature.
 """
 
 import json
-import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 DEFAULT_PATH = Path(os.environ.get("MODEL_PATH", "models/model.json"))
-LANGUAGE_PREFIX = "lang_"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Model:
-    """Coefficients, scaling and the decision threshold chosen on validation data."""
+    """What every kind of model has; ``raw_scores`` is the part that differs."""
 
     version: str
     languages: tuple[str, ...]
     features: tuple[str, ...]
-    mean: tuple[float, ...]
-    scale: tuple[float, ...]
-    coef: tuple[float, ...]
-    intercept: float
-    threshold: float
-    human_median: tuple[float, ...]
-    log_features: tuple[str, ...] = ()
-    language_features: tuple[str, ...] = ()
-    thresholds: tuple[tuple[str, float], ...] = ()
+    thresholds: dict[str, float]
+    human_median: np.ndarray
 
-    @classmethod
-    def load(cls, path: Path = DEFAULT_PATH) -> "Model":
+    @staticmethod
+    def load(path: Path = DEFAULT_PATH) -> "Model":
         """Read a model written by ``detector.train``."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(version=raw["version"], languages=tuple(raw["languages"]),
-                   features=tuple(raw["features"]), mean=tuple(raw["mean"]),
-                   scale=tuple(raw["scale"]), coef=tuple(raw["coef"]),
-                   intercept=raw["intercept"], threshold=raw["threshold"],
-                   human_median=tuple(raw["human_median"]),
-                   log_features=tuple(raw.get("log_features", ())),
-                   language_features=tuple(raw.get("language_features", ())),
-                   thresholds=tuple(sorted(raw.get("thresholds", {}).items())))
+        if raw.get("log_features") or raw.get("language_features"):
+            raise ValueError("experimental model: the service takes the plain features only")
+        languages = tuple(raw["languages"])
+        common = {
+            "version": raw["version"], "languages": languages,
+            "features": tuple(raw["features"]),
+            # Older files have one threshold for all languages.
+            "thresholds": raw.get("thresholds") or dict.fromkeys(languages, raw["threshold"]),
+            "human_median": np.array(raw["human_median"], dtype=float),
+        }
+        if raw.get("kind", "lr") == "hgb":
+            return TreeModel(**common, baseline=raw["baseline"],
+                             trees=tuple(Tree.from_json(tree) for tree in raw["trees"]))
+        return LinearModel(**common, mean=np.array(raw["mean"]), scale=np.array(raw["scale"]),
+                           coef=np.array(raw["coef"]), intercept=raw["intercept"])
 
-    def threshold_for(self, language: str | None) -> float:
-        """The threshold for one language, or the common one."""
-        return dict(self.thresholds).get(language, self.threshold)
+    def vector(self, values: dict[str, float]) -> np.ndarray:
+        """Feature values in the order the model was trained on."""
+        return np.array([values[name] for name in self.features], dtype=float)
 
-    def inputs(self, values: dict[str, float], language: str | None = None) -> dict[str, float]:
-        """Feature values as the model sees them: log-transformed, with language columns."""
-        out = dict(values)
-        for name in self.log_features:
-            out[name] = math.log1p(max(out[name], 0.0))
-        for other in self.language_features:
-            out[LANGUAGE_PREFIX + other] = float(language == other)
-        return out
+    def probability(self, values: dict[str, float]) -> float:
+        """The AI probability of one sample."""
+        return float(self.probabilities(self.vector(values)[None, :])[0])
 
-    def score(self, values: dict[str, float],
-              language: str | None = None) -> tuple[float, dict[str, float]]:
-        """Return the AI probability and every feature's share of the log-odds.
+    def probabilities(self, rows: np.ndarray) -> np.ndarray:
+        """The AI probability of every row of feature values."""
+        return 1 / (1 + np.exp(-self.raw_scores(rows)))
 
-        A positive share pushed the answer towards AI, a negative one towards human.
-        """
-        inputs = self.inputs(values, language)
-        shares = {name: coef * (inputs[name] - mean) / scale
-                  for name, mean, scale, coef
-                  in zip(self.features, self.mean, self.scale, self.coef)}
-        logit = self.intercept + sum(shares.values())
-        return 1 / (1 + math.exp(-logit)), shares
+    def raw_scores(self, rows: np.ndarray) -> np.ndarray:
+        """Log-odds of every row."""
+        raise NotImplementedError
+
+
+@dataclass(frozen=True, eq=False)
+class LinearModel(Model):
+    """Logistic regression on standardised features."""
+
+    mean: np.ndarray
+    scale: np.ndarray
+    coef: np.ndarray
+    intercept: float
+
+    def raw_scores(self, rows: np.ndarray) -> np.ndarray:
+        return (rows - self.mean) / self.scale @ self.coef + self.intercept
+
+
+@dataclass(frozen=True, eq=False)
+class Tree:
+    """One regression tree; node 0 is the root, every array is indexed by node."""
+
+    feature: np.ndarray
+    threshold: np.ndarray
+    left: np.ndarray
+    right: np.ndarray
+    value: np.ndarray
+    is_leaf: np.ndarray
+    missing_left: np.ndarray
+
+    @classmethod
+    def from_json(cls, raw: dict) -> "Tree":
+        return cls(feature=np.array(raw["feature"], dtype=int),
+                   threshold=np.array(raw["threshold"], dtype=float),
+                   left=np.array(raw["left"], dtype=int),
+                   right=np.array(raw["right"], dtype=int),
+                   value=np.array(raw["value"], dtype=float),
+                   is_leaf=np.array(raw["is_leaf"], dtype=bool),
+                   missing_left=np.array(raw["missing_left"], dtype=bool))
+
+    def predict(self, rows: np.ndarray) -> np.ndarray:
+        """The leaf value every row ends in."""
+        node = np.zeros(len(rows), dtype=int)
+        index = np.arange(len(rows))
+        while (inner := ~self.is_leaf[node]).any():
+            at, row = node[inner], index[inner]
+            x = rows[row, self.feature[at]]
+            # sklearn's rule: left when x <= threshold; a missing value goes where it was told.
+            go_left = np.where(np.isnan(x), self.missing_left[at], x <= self.threshold[at])
+            node[inner] = np.where(go_left, self.left[at], self.right[at])
+        return self.value[node]
+
+
+@dataclass(frozen=True, eq=False)
+class TreeModel(Model):
+    """Gradient boosting: the baseline plus one leaf value per tree."""
+
+    baseline: float
+    trees: tuple[Tree, ...]
+
+    def raw_scores(self, rows: np.ndarray) -> np.ndarray:
+        return self.baseline + sum(tree.predict(rows) for tree in self.trees)

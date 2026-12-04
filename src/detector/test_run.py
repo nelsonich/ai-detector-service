@@ -3,7 +3,7 @@
     python -m detector.test_run data/experiments/hgb.json [--write]
     python -m detector.test_run data/experiments/hgb.json --samples data/demo.jsonl
 
-Training no longer looks at test (``train --skip-test``); this prints the same report as
+Training does not look at test unless asked (``train --with-test``); this prints the same report as
 training did (overall, per language, per source) for a model file of either kind, using its
 own thresholds. ``--write`` stores the numbers as ``test_metrics`` in the file.
 ``--samples`` scores a file of labelled samples instead of test (the ``detector.evaluate``
@@ -19,9 +19,15 @@ import numpy as np
 import pandas as pd
 
 from detector import data
-from detector.model import LANGUAGE_PREFIX
 from detector.prepare import MIN_CODE_CHARS, prepare
-from detector.train import breakdown, design, extract_features, report, table_row
+from detector.train import (
+    LANGUAGE_PREFIX,
+    breakdown,
+    design,
+    extract_features,
+    report,
+    table_row,
+)
 
 
 def lr_probability(model: dict, x: np.ndarray) -> np.ndarray:

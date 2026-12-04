@@ -97,25 +97,29 @@ because the thresholds fall. Thresholds stay chosen on all human dev code.
 
 Risk to watch: AtCoder (20%) and StarCoder (12%) human code is flagged more often than 5%.
 AtCoder has only about 100 human dev samples, so the figure is noisy, but student code can
-look like AtCoder code. Sona's demo set is the check on code outside DroidCollection.
+look like AtCoder code. The check that matters is on a client's own code.
 
 ## Final model
 
 `hgb-29f-1`: gradient boosting on the 29 features, one threshold per language chosen on all
-human dev code, trained after Sona's data PR (data unchanged) without loading test:
+human dev code, trained without loading test. These are the defaults:
 
 ```bash
-docker compose run --rm train python -m detector.train --no-language-feature --skip-test --golden tests/golden_predictions.json --errors data/experiments/errors-final.jsonl --out data/experiments/hgb-29f-1.json
+docker compose run --rm train python -m detector.train --errors data/experiments/errors-final.jsonl
 ```
+
+It writes `models/model.json` and `tests/golden_predictions.json`. Trained twice, by Tatev
+and by Nelson: both runs gave the same golden file and the same thresholds.
 
 Thresholds: c 0.6458, cpp 0.7151, csharp 0.768, java 0.7961, javascript 0.8145,
 python 0.8084. The exported trees give sklearn's probabilities exactly on dev (largest gap
-0.0); `tests/golden_predictions.json` holds 200 dev samples for the service's loader.
+0.0); `tests/golden_predictions.json` holds 200 dev samples, and the service's tests check
+that its loader gives the same probabilities.
 
 Test, run once by Nelson:
 
 ```bash
-docker compose run --rm train python -m detector.test_run data/experiments/hgb-29f-1.json --write
+docker compose run --rm train python -m detector.test_run models/model.json --write
 ```
 
 | Model | AUC | Human flagged | Plain AI | Adversarial |
@@ -127,10 +131,10 @@ docker compose run --rm train python -m detector.test_run data/experiments/hgb-2
 
 60 samples picked by `python -m detector.demo_set` from the dev part: GitHub code of 20–60
 lines in JavaScript and Python, 20 human, 20 plain AI, 20 AI asked to write like a human.
-Scored with the model file, before the service can load it:
+Scored through the service's own code (the same numbers as from the model file):
 
 ```bash
-docker compose run --rm train python -m detector.test_run data/experiments/hgb-29f-1.json --samples data/demo.jsonl
+docker compose run --rm train python -m detector.evaluate data/demo.jsonl
 ```
 
 | Model | AUC | Human flagged | Plain AI | Adversarial |
@@ -150,6 +154,8 @@ docker compose run --rm train python -m detector.test_run data/experiments/hgb-2
 - With 20 samples per group the numbers are very uncertain (3 of 20 flagged is consistent
   with anything from about 3% to 38%). The demo set comes from dev, where the thresholds were
   chosen, so it shows behaviour, not an independent measurement.
+- All 24 flagged samples get at least one reason from the service.
+
 ## Error review
 
 20 flagged human and 20 missed AI dev samples, picked at random
@@ -197,5 +203,14 @@ probability 0.04–0.81):
   none of the 7 adversarial samples do. The features barely see this (lines are split with
   `splitlines`), but it should be checked across the dataset before a feature picks it up.
 
-- Flagged human code shares: ...
-- Missed AI code shares: ...
+Both checked on the whole dev sample (Nelson):
+
+| | Human | Plain AI | Adversarial |
+|---|---|---|---|
+| GitHub code ending with a newline | 0% | 91% | 0% |
+| Competitive code ending with a newline | 42% | 86% | 0% |
+| GitHub C and C++ with an empty `#include` | 15% | 0% | 0% |
+
+The trailing newline would give plain AI away almost perfectly, and the features do not use
+it. The removed angle brackets do reach the features (names, line lengths), so the C and
+C++ results may flatter the model.
