@@ -8,6 +8,7 @@ x-dev: &dev
     - ./tests:/app/tests
     - ./models:/app/models
     - ./data:/app/data
+    - ./reports:/app/reports
 
 services:
   api:
