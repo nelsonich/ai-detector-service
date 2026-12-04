@@ -12,7 +12,8 @@ Variants (combine freely, write experiments with ``--out data/experiments/<name>
 ``--no-per-language-threshold`` switch those off, ``--log-counts`` takes long-tailed counts
 as log(1 + x), ``--drop-features``
 leaves features out, ``--errors`` saves flagged human and missed AI dev samples for reading,
-``--golden`` writes dev samples with sklearn's probabilities for the service's tests.
+``--golden`` writes dev samples with sklearn's probabilities for the service's tests,
+``--threshold-origin cp`` chooses the thresholds on competitive-programming human code only.
 
 Every run also prints dev results per dataset source, the number of test samples that copy
 a training sample (and test results without them), and the share of flagged dev samples
@@ -271,6 +272,9 @@ def main() -> None:
     parser.add_argument("--per-language-threshold", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="choose the threshold on dev separately for every language")
+    parser.add_argument("--threshold-origin", choices=["all", "cp", "github"], default="all",
+                        help="choose thresholds on this dev human code only "
+                             "(cp: competitive programming)")
     parser.add_argument("--classifier", choices=["lr", "hgb"], default="hgb",
                         help="lr: logistic regression; hgb: gradient boosting (trees exported)")
     parser.add_argument("--errors", type=Path, default=None,
@@ -317,12 +321,15 @@ def main() -> None:
 
     dev_scores, test_scores = predict(x_dev), predict(x_test)
     dev_human = (dev["kind"] == data.HUMAN).to_numpy()
+    if args.threshold_origin != "all":
+        dev_human = dev_human & (dev["origin"] == args.threshold_origin).to_numpy()
     threshold = choose_threshold(dev_scores[dev_human], args.max_fpr)
     thresholds = {}
     if args.per_language_threshold:
         for language in languages:
             own = dev_human & (dev["language"] == language).to_numpy()
-            thresholds[language] = round(choose_threshold(dev_scores[own], args.max_fpr), 4)
+            if own.any():
+                thresholds[language] = round(choose_threshold(dev_scores[own], args.max_fpr), 4)
 
     def per_row(frame: pd.DataFrame) -> np.ndarray:
         return frame["language"].map(thresholds).fillna(threshold).to_numpy(dtype=float)
@@ -352,13 +359,15 @@ def main() -> None:
         "log_features": log_features,
         "language_features": language_features,
         "threshold": round(threshold, 4),
-        "thresholds": thresholds,
+        "thresholds": {language: thresholds.get(language, round(threshold, 4))
+                       for language in languages},
         # Typical human values in the original units, for the teacher's reasons.
         "human_median": (np.median(raw_train[names].to_numpy(dtype=float)[is_human], axis=0)
                          .tolist() + [0.0] * len(language_features)),
         "training": {"dataset": "DroidCollection", "max_fpr": args.max_fpr,
                      "per_group": args.per_group, "seed": args.seed,
                      "adversarial": not args.no_adversarial,
+                     "threshold_origin": args.threshold_origin,
                      "dropped_features": sorted(dropped),
                      "n_train": {kind: int(n) for kind, n
                                  in train["kind"].value_counts().items()}},
@@ -372,6 +381,8 @@ def main() -> None:
                   "coef": classifier.coef_[0].tolist(),
                   "intercept": float(classifier.intercept_[0])}
     else:
+        # Gradient boosting: one threshold per language only ("threshold" is not used).
+        del model["threshold"]
         baseline = float(np.ravel(classifier._baseline_prediction)[0])
         trees = export_trees(classifier)
         model |= {"baseline": baseline, "trees": trees}
@@ -386,12 +397,10 @@ def main() -> None:
     if args.golden:
         rng = np.random.default_rng(args.seed)
         picks = rng.choice(len(dev), size=min(GOLDEN_SAMPLES, len(dev)), replace=False)
-        golden = [{"language": dev["language"].iat[i],
-                   "features": {k: float(v) for k, v in raw_dev.iloc[i].items()},
+        golden = [{"features": dict(zip(columns, map(float, x_dev[i]))),
                    "probability": float(dev_scores[i])} for i in sorted(picks)]
         args.golden.parent.mkdir(parents=True, exist_ok=True)
-        args.golden.write_text(json.dumps({"model_version": version, "samples": golden},
-                                          indent=1) + "\n", encoding="utf-8")
+        args.golden.write_text(json.dumps(golden, indent=1) + "\n", encoding="utf-8")
         print(f"{len(golden)} golden samples -> {args.golden}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -410,7 +419,8 @@ def main() -> None:
     print(f"\ntest samples copying a training sample: {int(copies.sum())} of {len(test)}")
     print(f"flagged dev samples with no single-feature reason (drop < {REASON_MIN_DROP}): "
           f"{'-' if unexplained is None else f'{unexplained:.1%}'}")
-    print(f"threshold {threshold:.4f} {thresholds or ''} -> {args.out}")
+    print(f"thresholds (chosen on {args.threshold_origin} human dev code): "
+          f"{model['thresholds']} -> {args.out}")
 
 
 if __name__ == "__main__":
