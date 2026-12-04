@@ -1,10 +1,14 @@
 """Score a trained model file on DroidCollection's test part, once, at the very end.
 
     python -m detector.test_run data/experiments/hgb.json [--write]
+    python -m detector.test_run data/experiments/hgb.json --samples data/demo.jsonl
 
 Training no longer looks at test (``train --skip-test``); this prints the same report as
 training did (overall, per language, per source) for a model file of either kind, using its
 own thresholds. ``--write`` stores the numbers as ``test_metrics`` in the file.
+``--samples`` scores a file of labelled samples instead of test (the ``detector.evaluate``
+format: ``language``, ``code``, ``label`` human/ai, optional ``group``), so a model the
+service cannot load yet can be tried on the demo set.
 """
 
 import argparse
@@ -12,9 +16,11 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from detector import data
 from detector.model import LANGUAGE_PREFIX
+from detector.prepare import MIN_CODE_CHARS, prepare
 from detector.train import breakdown, design, extract_features, report, table_row
 
 
@@ -63,6 +69,28 @@ def thresholds_per_row(model: dict, frame) -> np.ndarray:
     return np.array([own.get(language, common) for language in frame["language"]], dtype=float)
 
 
+def read_samples(path: Path, languages: list[str]) -> pd.DataFrame:
+    """Labelled samples as the frame ``report`` expects; unsupported or short code is left out.
+
+    A group naming human-like or adversarial AI counts as adversarial, other AI as plain.
+    """
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+    frame = pd.DataFrame(rows)
+    frame["language"] = frame["language"].str.lower()
+    frame["code"] = [prepare(code, language)
+                     for code, language in zip(frame["code"], frame["language"])]
+    group = frame.get("group", pd.Series("", index=frame.index)).fillna("").str.lower()
+    adversarial = group.str.contains("humanlike|adversarial|human_like")
+    frame["kind"] = np.where(frame["label"] == "human", data.HUMAN,
+                             np.where(adversarial, data.ADVERSARIAL, data.AI))
+    keep = frame["language"].isin(languages) & (frame["code"].str.strip().str.len()
+                                                >= MIN_CODE_CHARS)
+    if (~keep).any():
+        print(f"left out (language not supported or code too short): {int((~keep).sum())}")
+    return frame[keep].reset_index(drop=True)
+
+
 def main() -> None:
     """Load the model and the test part, score, print and optionally store the report."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -70,23 +98,32 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data/droid"))
     parser.add_argument("--write", action="store_true",
                         help="store the numbers as test_metrics in the model file")
+    parser.add_argument("--samples", type=Path, default=None,
+                        help="score this labelled JSON-lines file instead of the test part")
     args = parser.parse_args()
+    if args.samples and args.write:
+        parser.error("--write stores test numbers; it cannot be used with --samples")
 
     text = args.model.read_text(encoding="utf-8")
     model = json.loads(text)
     training = model.get("training", {})
-    test = data.load_droid(args.data, data.TEST, training.get("eval_per_group", 1000),
-                           training.get("seed", 42))
+    if args.samples:
+        test = read_samples(args.samples, model["languages"])
+    else:
+        test = data.load_droid(args.data, data.TEST, training.get("eval_per_group", 1000),
+                               training.get("seed", 42))
     scores = score(model, test, extract_features(test))
     metrics = report(test, scores, thresholds_per_row(model, test))
 
     print(json.dumps(metrics, indent=2))
     name = model.get("version", args.model.stem)
+    part = args.samples.name if args.samples else "test"
     print("| Variant | Part | AUC | Human flagged | Worst language | Plain AI | Adversarial |")
     print("|---|---|---|---|---|---|---|")
-    print(table_row(name, "test", metrics))
-    breakdown(f"{name}, test: source", metrics["by_source"])
-    breakdown(f"{name}, test: language", metrics["by_language"])
+    print(table_row(name, part, metrics))
+    if "by_source" in metrics:
+        breakdown(f"{name}, {part}: source", metrics["by_source"])
+    breakdown(f"{name}, {part}: language", metrics["by_language"])
     if args.write:
         model["test_metrics"] = metrics
         indent = None if model.get("kind") == "hgb" else 2
