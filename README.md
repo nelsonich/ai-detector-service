@@ -85,6 +85,8 @@ code -> prepare.py -> features/ -> model.py -> reasons.py -> answer
 | `src/detector/analyzer.py` | Ties the steps together |
 | `src/detector/api.py` | The HTTP API |
 | `src/detector/evaluate.py` | Scores a local file of labelled samples |
+| `src/detector/describe.py` | Writes `reports/data.md`: the sample, cleaning, code length, a length-only baseline |
+| `src/detector/demo_set.py` | Picks 60 dev samples into `data/demo.jsonl` for the demo |
 | `src/detector/static/demo.html` | The try-it-by-hand page |
 
 The model is a JSON file with coefficients, so the service needs neither scikit-learn nor
@@ -139,7 +141,7 @@ human code be flagged.
 | Person | Area | First tasks |
 |---|---|---|
 | Nelson | Service and API | API contract, API key, Docker, deployment, connecting the first client. |
-| Sona | Data | `data.py`: what goes into the sample, cleaning, the adversarial part; a small test set the team writes and generates itself for the live demo. |
+| Sona | Data | `data.py`: what goes into the sample, cleaning, the adversarial part; the data report (`reports/data.md`); a demo set picked from the dev part. |
 | Tatev | Model | `train.py`: catch plain and adversarial AI at once (non-linear model, feature transforms), the threshold, per-language results, wording of `reasons.py`. |
 | Vazgen | Design | The teacher's screen: probability, reasons, the "no verdict" states, wording that reads as a hint. Restyle `demo.html` for the live demo. |
 
