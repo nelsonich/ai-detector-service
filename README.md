@@ -103,10 +103,28 @@ docker compose run --rm download     # 650 MB into data/droid/, once
 docker compose run --rm train        # about 3 minutes
 ```
 
-`train` fits on the dataset's train part, picks the threshold on dev and reports on test. It
-writes `models/model.json` with the test numbers inside (`test_metrics`). Options:
-`--no-adversarial` trains without the adversarial code, `--chart-features` uses 10 features
-instead of 29, `--out` writes elsewhere (use `data/experiments/` for comparisons).
+`train` fits on the dataset's train part, picks the thresholds on dev and reports on dev and
+test. By default it trains gradient boosting with one 0/1 column per language and one
+threshold per language, writes `models/model.json` (`"kind": "hgb"`, the trees as plain lists,
+dev and test numbers inside) and `tests/golden_predictions.json` (200 dev samples with
+sklearn's probabilities, which the service must reproduce). Options: `--classifier lr` for the
+logistic regression, `--no-language-feature`, `--no-per-language-threshold`, `--log-counts`
+(long-tailed counts as log(1 + x)), `--drop-features` (`size` = the four length features),
+`--no-adversarial`, `--chart-features`, `--errors FILE` (flagged human and missed AI dev
+samples to read), `--out` (use `data/experiments/` for comparisons). Every run also prints dev
+results per source and language, and test results without test samples that copy a training
+sample. Compare variants on dev; pass `--skip-test` so training never sees test
+(`test_metrics` stays null).
+
+```bash
+docker compose run --rm train python -m detector.compare            # all variants, one dev table
+docker compose run --rm train python -m detector.test_run FILE --write   # test, once, at the end
+```
+
+`detector.compare` trains the random baseline, logistic regression (10 and 29 features, with
+and without adversarial code) and gradient boosting (29 and 35 inputs) and prints AUC, recall
+and human code flagged per source on dev. `detector.test_run` scores any model file on the
+test part with its own thresholds and prints the same report as training.
 
 To score any labelled file of your own with the served model (one JSON object per line:
 `language`, `code`, `label` as `human` or `ai`, optional `group`):

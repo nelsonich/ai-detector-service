@@ -44,10 +44,12 @@ def _show(value: float, kind: str) -> str:
 def build(model: Model, values: dict[str, float], shares: dict[str, float]) -> list[dict]:
     """Return up to ``MAX_REASONS`` features with the largest push towards AI.
 
-    A feature equal to the typical human value is skipped: it would explain nothing.
+    A feature equal to the typical human value is skipped: it would explain nothing, and so
+    is the language column, which says nothing about how the code is written.
     """
     medians = dict(zip(model.features, model.human_median))
-    ranked = sorted((name for name in shares if shares[name] > 0 and values[name] != medians[name]),
+    ranked = sorted((name for name in shares
+                     if name in values and shares[name] > 0 and values[name] != medians[name]),
                     key=shares.get, reverse=True)[:MAX_REASONS]
     reasons = []
     for name in ranked:
