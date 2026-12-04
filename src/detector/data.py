@@ -32,9 +32,19 @@ def _origin(source: str) -> str | None:
     return None
 
 
+def _source(source: str) -> str | None:
+    """Dataset source, with GitHub collections merged (``STARCODER_DATA_*`` -> ``STARCODER``)."""
+    if source in COMPETITIVE:
+        return source
+    for prefix in GITHUB_PREFIXES:
+        if source.startswith(prefix):
+            return prefix.split("_")[0]
+    return None
+
+
 def load_droid(root: Path, part: str, per_group: int, seed: int = 42,
                adversarial: bool = True) -> pd.DataFrame:
-    """Return a sample of one part with columns code, language, origin, kind.
+    """Return a sample of one part with columns code, language, origin, source, kind.
 
     Per language and origin: up to ``per_group`` plain AI samples, up to ``per_group``
     adversarial ones, and as many human samples as both together. Human and AI code are
@@ -66,6 +76,7 @@ def _read(path: Path, keep: int, seed: int) -> pd.DataFrame:
     frame = pd.read_parquet(path, columns=["Code", "Source", "Language", "Label"])
     frame = pd.DataFrame({"code": frame["Code"], "language": frame["Language"].map(LANGUAGES),
                           "origin": frame["Source"].map(_origin),
+                          "source": frame["Source"].map(_source),
                           "kind": frame["Label"].map(KINDS)})
     frame = frame.dropna(subset=["language", "origin", "kind"]).sample(frac=1, random_state=seed)
     return frame[frame.groupby(["language", "origin", "kind"]).cumcount() < keep]

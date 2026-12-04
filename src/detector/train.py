@@ -8,12 +8,19 @@ Writes ``models/model.json`` with the dev and test numbers.
 Variants (combine freely, write experiments with ``--out data/experiments/<name>.json``):
 ``--log-counts`` takes long-tailed counts as log(1 + x), ``--language-feature`` adds one 0/1
 column per language, ``--per-language-threshold`` picks a threshold per language,
-``--classifier hgb`` tries gradient boosting (metrics only: the service cannot load it yet),
-``--errors`` saves flagged human and missed AI dev samples for reading.
+``--classifier hgb`` trains gradient boosting and exports its trees, ``--drop-features``
+leaves features out, ``--errors`` saves flagged human and missed AI dev samples for reading,
+``--golden`` writes dev samples with sklearn's probabilities for the service's tests.
+
+Every run also prints dev results per dataset source, the number of test samples that copy
+a training sample (and test results without them), and the share of flagged dev samples
+for which no single feature explains the flag.
 """
 
 import argparse
 import json
+import math
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,8 +45,14 @@ COUNT_FEATURES = ["n_chars", "n_lines", "avg_line_length", "max_line_length", "a
                   "indent_std", "max_nesting_depth", "avg_nesting_depth",
                   "avg_cyclomatic_complexity", "max_cyclomatic_complexity",
                   "avg_function_lines", "n_identifiers", "avg_identifier_length"]
-VERSION = "lr-29f-2"
+VERSIONS = {"lr": "lr-29f-2", "hgb": "hgb-29f-1"}
+SIZE_FEATURES = ["n_chars", "n_lines", "max_line_length", "avg_line_length"]
 ERRORS_PER_SIDE = 20
+GOLDEN_SAMPLES = 200
+# A flag is "unexplained" when no single feature, set to its human median, lowers the
+# probability by at least this much: the teacher would get no reasons.
+REASON_MIN_DROP = 0.01
+_WHITESPACE = re.compile(r"\s+")
 
 
 def extract_features(frame: pd.DataFrame) -> pd.DataFrame:
@@ -113,6 +126,18 @@ def report(frame: pd.DataFrame, scores: np.ndarray, threshold: float | np.ndarra
             "recall_plain": share(own & ai),
             "recall_adversarial": share(own & adversarial),
         }
+    if "source" in frame:
+        result["by_source"] = {}
+        for source in sorted(frame["source"].dropna().unique()):
+            own = (frame["source"] == source).to_numpy()
+            result["by_source"][source] = {
+                "n_human": int((own & human).sum()), "n_ai": int((own & ai).sum()),
+                "n_adversarial": int((own & adversarial).sum()),
+                "auc": auc(ai | adversarial, own),
+                "false_positive_rate": share(own & human),
+                "recall_plain": share(own & ai),
+                "recall_adversarial": share(own & adversarial),
+            }
     return result
 
 
@@ -124,6 +149,76 @@ def table_row(name: str, part: str, metrics: dict) -> str:
     return (f"| {name} | {part} | {metrics['auc']:.3f} | {pct(metrics['false_positive_rate'])} "
             f"| {pct(worst_fpr)} | {pct(metrics['recall_plain'])} "
             f"| {pct(metrics['recall_adversarial'])} |")
+
+
+def breakdown(title: str, part: dict[str, dict]) -> None:
+    """Print one Markdown table of per-language or per-source results."""
+    def pct(value: float | None) -> str:
+        return "-" if value is None else f"{value:.0%}"
+    print(f"\n| {title} | AUC | Human flagged | Plain AI | Adversarial |")
+    print("|---|---|---|---|---|")
+    for name, m in part.items():
+        auc = "-" if m["auc"] is None else f"{m['auc']:.3f}"
+        print(f"| {name} | {auc} | {pct(m['false_positive_rate'])} | {pct(m['recall_plain'])} "
+              f"| {pct(m['recall_adversarial'])} |")
+
+
+def normalised(codes: pd.Series) -> pd.Series:
+    """Code with all whitespace removed, to find copies."""
+    return codes.map(lambda code: _WHITESPACE.sub("", code))
+
+
+def export_trees(classifier: HistGradientBoostingClassifier) -> list[dict]:
+    """The fitted trees as plain lists (binary classification: one tree per iteration)."""
+    def finite(value: float) -> float:
+        return value if math.isfinite(value) else math.copysign(1.7976931348623157e308, value)
+
+    trees = []
+    for (predictor,) in classifier._predictors:
+        nodes = predictor.nodes
+        trees.append({
+            "feature": nodes["feature_idx"].tolist(),
+            "threshold": [finite(float(v)) for v in nodes["num_threshold"]],
+            "left": nodes["left"].tolist(),
+            "right": nodes["right"].tolist(),
+            "value": nodes["value"].tolist(),
+            "is_leaf": [bool(v) for v in nodes["is_leaf"]],
+            "missing_left": [bool(v) for v in nodes["missing_go_to_left"]],
+        })
+    return trees
+
+
+def exported_probability(baseline: float, trees: list[dict], row: list[float]) -> float:
+    """Score one row with exported trees in plain Python, as the service will."""
+    raw = baseline
+    for tree in trees:
+        node = 0
+        while not tree["is_leaf"][node]:
+            value = row[tree["feature"][node]]
+            if math.isnan(value):
+                go_left = tree["missing_left"][node]
+            else:
+                go_left = value <= tree["threshold"][node]
+            node = tree["left"][node] if go_left else tree["right"][node]
+        raw += tree["value"][node]
+    return 1 / (1 + math.exp(-raw))
+
+
+def unexplained_share(predict, x: np.ndarray, columns: list[str], medians: np.ndarray,
+                      flagged: np.ndarray) -> float | None:
+    """Share of flagged rows where no single feature at its human median drops the score."""
+    rows = x[flagged]
+    if not len(rows):
+        return None
+    base = predict(rows)
+    best_drop = np.zeros(len(rows))
+    for j, name in enumerate(columns):
+        if name.startswith(LANGUAGE_PREFIX):
+            continue
+        changed = rows.copy()
+        changed[:, j] = medians[j]
+        best_drop = np.maximum(best_drop, base - predict(changed))
+    return round(float((best_drop < REASON_MIN_DROP).mean()), 4)
 
 
 def save_errors(path: Path, frame: pd.DataFrame, scores: np.ndarray, flagged: np.ndarray,
@@ -152,7 +247,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data/droid"),
                         help="directory with the DroidCollection parquet files")
     parser.add_argument("--out", type=Path, default=DEFAULT_PATH)
-    parser.add_argument("--version", default=VERSION)
+    parser.add_argument("--version", default=None, help="default: lr-29f-2 or hgb-29f-1")
     parser.add_argument("--name", default=None, help="variant name in the printed table rows")
     parser.add_argument("--per-group", type=int, default=5000,
                         help="plain AI samples per language and origin in train")
@@ -161,6 +256,9 @@ def main() -> None:
                         help="train without AI code that imitates a human (still tested on it)")
     parser.add_argument("--chart-features", action="store_true",
                         help="use the ten chart-chosen features instead of all of them")
+    parser.add_argument("--drop-features", default="",
+                        help="comma-separated features to leave out; 'size' means "
+                             + ",".join(SIZE_FEATURES))
     parser.add_argument("--log-counts", action="store_true",
                         help="take long-tailed count features as log(1 + x)")
     parser.add_argument("--language-feature", action="store_true",
@@ -168,42 +266,47 @@ def main() -> None:
     parser.add_argument("--per-language-threshold", action="store_true",
                         help="choose the threshold on dev separately for every language")
     parser.add_argument("--classifier", choices=["lr", "hgb"], default="lr",
-                        help="lr: logistic regression (served); hgb: gradient boosting")
+                        help="lr: logistic regression; hgb: gradient boosting (trees exported)")
     parser.add_argument("--errors", type=Path, default=None,
                         help="write flagged human and missed AI dev samples here (data/...)")
+    parser.add_argument("--golden", type=Path, default=None,
+                        help="write dev samples with sklearn's probabilities here "
+                             "(tests/golden_predictions.json)")
     parser.add_argument("--max-fpr", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    if args.classifier == "hgb" and args.out == DEFAULT_PATH:
-        parser.error("the service cannot load --classifier hgb yet; "
-                     "pass --out data/experiments/<name>.json")
+    version = args.version or VERSIONS[args.classifier]
 
     train = data.load_droid(args.data, data.TRAIN, args.per_group, args.seed,
                             adversarial=not args.no_adversarial)
     dev = data.load_droid(args.data, data.DEV, args.eval_per_group, args.seed)
     test = data.load_droid(args.data, data.TEST, args.eval_per_group, args.seed)
 
-    raw_train = extract_features(train)
+    raw_train, raw_dev, raw_test = (extract_features(f) for f in (train, dev, test))
     names = CHART_FEATURES if args.chart_features else list(raw_train.columns)
+    dropped = {n for part in args.drop_features.split(",") if part
+               for n in (SIZE_FEATURES if part == "size" else [part])}
+    unknown = dropped - set(names)
+    if unknown:
+        parser.error(f"unknown features: {sorted(unknown)}")
+    names = [n for n in names if n not in dropped]
     log_features = [n for n in COUNT_FEATURES if n in names] if args.log_counts else []
     languages = sorted(train["language"].unique())
     language_features = languages if args.language_feature else []
 
-    def matrix(frame: pd.DataFrame, raw: pd.DataFrame | None = None) -> pd.DataFrame:
-        raw = extract_features(frame) if raw is None else raw
-        return design(raw, frame["language"], names, log_features, language_features)
+    def matrix(frame: pd.DataFrame, raw: pd.DataFrame) -> np.ndarray:
+        return design(raw, frame["language"], names, log_features,
+                      language_features).to_numpy(dtype=float)
 
-    x_train = matrix(train, raw_train)
-    columns = list(x_train.columns)
+    x_train, x_dev, x_test = matrix(train, raw_train), matrix(dev, raw_dev), matrix(test, raw_test)
+    columns = names + [LANGUAGE_PREFIX + language for language in language_features]
     is_human = (train["kind"] == data.HUMAN).to_numpy()
-    scaler, classifier = fit(x_train.to_numpy(), ~is_human, args.classifier, args.seed)
+    scaler, classifier = fit(x_train, ~is_human, args.classifier, args.seed)
 
-    def scores(frame: pd.DataFrame) -> np.ndarray:
-        x = matrix(frame).to_numpy()
-        x = x if scaler is None else scaler.transform(x)
-        return classifier.predict_proba(x)[:, 1]
+    def predict(x: np.ndarray) -> np.ndarray:
+        return classifier.predict_proba(x if scaler is None else scaler.transform(x))[:, 1]
 
-    dev_scores, test_scores = scores(dev), scores(test)
+    dev_scores, test_scores = predict(x_dev), predict(x_test)
     dev_human = (dev["kind"] == data.HUMAN).to_numpy()
     threshold = choose_threshold(dev_scores[dev_human], args.max_fpr)
     thresholds = {}
@@ -215,15 +318,26 @@ def main() -> None:
     def per_row(frame: pd.DataFrame) -> np.ndarray:
         return frame["language"].map(thresholds).fillna(threshold).to_numpy(dtype=float)
 
+    dev_flagged = dev_scores >= per_row(dev)
     dev_metrics = report(dev, dev_scores, per_row(dev))
     test_metrics = report(test, test_scores, per_row(test))
+
+    # Test samples that copy a training sample (ignoring whitespace) flatter the model.
+    copies = normalised(test["code"]).isin(set(normalised(train["code"]))).to_numpy()
+    test_unique = test[~copies]
+    unique_metrics = report(test_unique, test_scores[~copies], per_row(test_unique))
+
+    # Typical human values in the units the model sees (language columns: 0).
+    model_medians = np.median(x_train[is_human], axis=0)
+    unexplained = unexplained_share(predict, x_dev, columns, model_medians, dev_flagged)
+
     if args.errors:
-        save_errors(args.errors, dev, dev_scores, dev_scores >= per_row(dev), args.seed)
+        save_errors(args.errors, dev, dev_scores, dev_flagged, args.seed)
 
     model = {
-        "version": args.version,
+        "version": version,
+        "kind": args.classifier,
         "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "classifier": args.classifier,
         "languages": languages,
         "features": columns,
         "log_features": log_features,
@@ -236,23 +350,57 @@ def main() -> None:
         "training": {"dataset": "DroidCollection", "max_fpr": args.max_fpr,
                      "per_group": args.per_group, "seed": args.seed,
                      "adversarial": not args.no_adversarial,
+                     "dropped_features": sorted(dropped),
                      "n_train": {kind: int(n) for kind, n
                                  in train["kind"].value_counts().items()}},
         "dev_metrics": dev_metrics,
         "test_metrics": test_metrics,
+        "test_without_copies": {"n_copies": int(copies.sum()), "metrics": unique_metrics},
+        "unexplained_flags": unexplained,
     }
     if scaler is not None:
         model |= {"mean": scaler.mean_.tolist(), "scale": scaler.scale_.tolist(),
                   "coef": classifier.coef_[0].tolist(),
                   "intercept": float(classifier.intercept_[0])}
+    else:
+        baseline = float(np.ravel(classifier._baseline_prediction)[0])
+        trees = export_trees(classifier)
+        model |= {"baseline": baseline, "trees": trees}
+        # The exported trees must give sklearn's answer, or the service would differ.
+        check = x_dev[:: max(1, len(x_dev) // 500)]
+        gap = max(abs(exported_probability(baseline, trees, row.tolist()) - p)
+                  for row, p in zip(check, predict(check)))
+        if gap > 1e-6:
+            raise SystemExit(f"exported trees differ from sklearn by {gap:.2e}")
+        print(f"exported {len(trees)} trees; largest gap to sklearn on dev: {gap:.1e}")
+
+    if args.golden:
+        rng = np.random.default_rng(args.seed)
+        picks = rng.choice(len(dev), size=min(GOLDEN_SAMPLES, len(dev)), replace=False)
+        golden = [{"language": dev["language"].iat[i],
+                   "features": {k: float(v) for k, v in raw_dev.iloc[i].items()},
+                   "probability": float(dev_scores[i])} for i in sorted(picks)]
+        args.golden.parent.mkdir(parents=True, exist_ok=True)
+        args.golden.write_text(json.dumps({"model_version": version, "samples": golden},
+                                          indent=1) + "\n", encoding="utf-8")
+        print(f"{len(golden)} golden samples -> {args.golden}")
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(model, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"dev": dev_metrics, "test": test_metrics}, indent=2))
+    # Trees are large: written compactly; a linear model stays readable.
+    indent = 2 if scaler is not None else None
+    args.out.write_text(json.dumps(model, indent=indent) + "\n", encoding="utf-8")
+
     name = args.name or args.out.stem
     print("| Variant | Part | AUC | Human flagged | Worst language | Plain AI | Adversarial |")
     print("|---|---|---|---|---|---|---|")
     print(table_row(name, "dev", dev_metrics))
     print(table_row(name, "test", test_metrics))
+    print(table_row(name, "test, no copies", unique_metrics))
+    breakdown(f"{name}, dev: source", dev_metrics["by_source"])
+    breakdown(f"{name}, dev: language", dev_metrics["by_language"])
+    print(f"\ntest samples copying a training sample: {int(copies.sum())} of {len(test)}")
+    print(f"flagged dev samples with no single-feature reason (drop < {REASON_MIN_DROP}): "
+          f"{'-' if unexplained is None else f'{unexplained:.1%}'}")
     print(f"threshold {threshold:.4f} {thresholds or ''} -> {args.out}")
 
 
