@@ -111,7 +111,18 @@ logistic regression, `--no-language-feature`, `--no-per-language-threshold`, `--
 `--no-adversarial`, `--chart-features`, `--errors FILE` (flagged human and missed AI dev
 samples to read), `--out` (use `data/experiments/` for comparisons). Every run also prints dev
 results per source and language, and test results without test samples that copy a training
-sample. Compare variants on dev.
+sample. Compare variants on dev; pass `--skip-test` so training never sees test
+(`test_metrics` stays null).
+
+```bash
+docker compose run --rm train python -m detector.compare            # all variants, one dev table
+docker compose run --rm train python -m detector.test_run FILE --write   # test, once, at the end
+```
+
+`detector.compare` trains the random baseline, logistic regression (10 and 29 features, with
+and without adversarial code) and gradient boosting (29 and 35 inputs) and prints AUC, recall
+and human code flagged per source on dev. `detector.test_run` scores any model file on the
+test part with its own thresholds and prints the same report as training.
 
 To score any labelled file of your own with the served model (one JSON object per line:
 `language`, `code`, `label` as `human` or `ai`, optional `group`):

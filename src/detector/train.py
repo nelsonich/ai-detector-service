@@ -282,6 +282,9 @@ def main() -> None:
     parser.add_argument("--golden", type=Path, default=None,
                         help="write dev samples with sklearn's probabilities here "
                              f"(default: {GOLDEN_PATH} when writing the served model)")
+    parser.add_argument("--skip-test", action="store_true",
+                        help="do not load or score the test part (test_metrics: null); "
+                             "score it once later with python -m detector.test_run")
     parser.add_argument("--max-fpr", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -291,9 +294,10 @@ def main() -> None:
     train = data.load_droid(args.data, data.TRAIN, args.per_group, args.seed,
                             adversarial=not args.no_adversarial)
     dev = data.load_droid(args.data, data.DEV, args.eval_per_group, args.seed)
-    test = data.load_droid(args.data, data.TEST, args.eval_per_group, args.seed)
+    test = (None if args.skip_test
+            else data.load_droid(args.data, data.TEST, args.eval_per_group, args.seed))
 
-    raw_train, raw_dev, raw_test = (extract_features(f) for f in (train, dev, test))
+    raw_train, raw_dev = extract_features(train), extract_features(dev)
     names = CHART_FEATURES if args.chart_features else list(raw_train.columns)
     dropped = {n for part in args.drop_features.split(",") if part
                for n in (SIZE_FEATURES if part == "size" else [part])}
@@ -309,7 +313,7 @@ def main() -> None:
         return design(raw, frame["language"], names, log_features,
                       language_features).to_numpy(dtype=float)
 
-    x_train, x_dev, x_test = matrix(train, raw_train), matrix(dev, raw_dev), matrix(test, raw_test)
+    x_train, x_dev = matrix(train, raw_train), matrix(dev, raw_dev)
     columns = names + [LANGUAGE_PREFIX + language for language in language_features]
     version = (args.version
                or f"{args.classifier}-{len(columns)}f-{RELEASES[args.classifier]}")
@@ -319,7 +323,7 @@ def main() -> None:
     def predict(x: np.ndarray) -> np.ndarray:
         return classifier.predict_proba(x if scaler is None else scaler.transform(x))[:, 1]
 
-    dev_scores, test_scores = predict(x_dev), predict(x_test)
+    dev_scores = predict(x_dev)
     dev_human = (dev["kind"] == data.HUMAN).to_numpy()
     if args.threshold_origin != "all":
         dev_human = dev_human & (dev["origin"] == args.threshold_origin).to_numpy()
@@ -336,12 +340,16 @@ def main() -> None:
 
     dev_flagged = dev_scores >= per_row(dev)
     dev_metrics = report(dev, dev_scores, per_row(dev))
-    test_metrics = report(test, test_scores, per_row(test))
-
-    # Test samples that copy a training sample (ignoring whitespace) flatter the model.
-    copies = normalised(test["code"]).isin(set(normalised(train["code"]))).to_numpy()
-    test_unique = test[~copies]
-    unique_metrics = report(test_unique, test_scores[~copies], per_row(test_unique))
+    test_metrics = without_copies = None
+    if test is not None:
+        test_scores = predict(matrix(test, extract_features(test)))
+        test_metrics = report(test, test_scores, per_row(test))
+        # Test samples that copy a training sample (ignoring whitespace) flatter the model.
+        copies = normalised(test["code"]).isin(set(normalised(train["code"]))).to_numpy()
+        test_unique = test[~copies]
+        without_copies = {"n_copies": int(copies.sum()),
+                          "metrics": report(test_unique, test_scores[~copies],
+                                            per_row(test_unique))}
 
     # Typical human values in the units the model sees (language columns: 0).
     model_medians = np.median(x_train[is_human], axis=0)
@@ -365,7 +373,8 @@ def main() -> None:
         "human_median": (np.median(raw_train[names].to_numpy(dtype=float)[is_human], axis=0)
                          .tolist() + [0.0] * len(language_features)),
         "training": {"dataset": "DroidCollection", "max_fpr": args.max_fpr,
-                     "per_group": args.per_group, "seed": args.seed,
+                     "per_group": args.per_group, "eval_per_group": args.eval_per_group,
+                     "seed": args.seed,
                      "adversarial": not args.no_adversarial,
                      "threshold_origin": args.threshold_origin,
                      "dropped_features": sorted(dropped),
@@ -373,7 +382,7 @@ def main() -> None:
                                  in train["kind"].value_counts().items()}},
         "dev_metrics": dev_metrics,
         "test_metrics": test_metrics,
-        "test_without_copies": {"n_copies": int(copies.sum()), "metrics": unique_metrics},
+        "test_without_copies": without_copies,
         "unexplained_flags": unexplained,
     }
     if scaler is not None:
@@ -412,11 +421,14 @@ def main() -> None:
     print("| Variant | Part | AUC | Human flagged | Worst language | Plain AI | Adversarial |")
     print("|---|---|---|---|---|---|---|")
     print(table_row(name, "dev", dev_metrics))
-    print(table_row(name, "test", test_metrics))
-    print(table_row(name, "test, no copies", unique_metrics))
+    if test_metrics:
+        print(table_row(name, "test", test_metrics))
+        print(table_row(name, "test, no copies", without_copies["metrics"]))
     breakdown(f"{name}, dev: source", dev_metrics["by_source"])
     breakdown(f"{name}, dev: language", dev_metrics["by_language"])
-    print(f"\ntest samples copying a training sample: {int(copies.sum())} of {len(test)}")
+    if without_copies:
+        print(f"\ntest samples copying a training sample: {without_copies['n_copies']} "
+              f"of {len(test)}")
     print(f"flagged dev samples with no single-feature reason (drop < {REASON_MIN_DROP}): "
           f"{'-' if unexplained is None else f'{unexplained:.1%}'}")
     print(f"thresholds (chosen on {args.threshold_origin} human dev code): "
