@@ -1,4 +1,3 @@
-
 import json
 from pathlib import Path
 
@@ -45,6 +44,28 @@ SAMPLES = [
     ("javascript", "function findCommon(a, b) {\n    return a.filter(item => b.includes(item));\n}\n", "ai", "ai_plain"),
     ("javascript", "function calculateDiscount(price, percent) {\n    return price * (1 - percent / 100);\n}\n", "ai", "ai_plain"),
 
+
+# JavaScript — AI beginner-style
+
+    ("javascript", "function countPositive(numbers) {\n    let count = 0;\n    for (let i = 0; i < numbers.length; i++) {\n        if (numbers[i] > 0) count++;\n    }\n    return count;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function findSmallest(numbers) {\n    let smallest = numbers[0];\n    for (let i = 1; i < numbers.length; i++) {\n        if (numbers[i] < smallest) smallest = numbers[i];\n    }\n    return smallest;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function sumDigits(number) {\n    let total = 0;\n    number = Math.abs(number);\n    while (number > 0) {\n        total += number % 10;\n        number = Math.floor(number / 10);\n    }\n    return total;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function isPalindrome(word) {\n    word = word.toLowerCase();\n    let reversed = word.split('').reverse().join('');\n    return word === reversed;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function findEven(numbers) {\n    let result = [];\n    for (let i = 0; i < numbers.length; i++) {\n        if (numbers[i] % 2 === 0) result.push(numbers[i]);\n    }\n    return result;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function countLetters(text) {\n    let counts = {};\n    for (let i = 0; i < text.length; i++) {\n        let letter = text[i].toLowerCase();\n        if (letter >= 'a' && letter <= 'z') {\n            counts[letter] = (counts[letter] || 0) + 1;\n        }\n    }\n    return counts;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function multiplicationTable(number) {\n    let result = [];\n    for (let i = 1; i <= 10; i++) {\n        result.push(number * i);\n    }\n    return result;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function removeNegative(numbers) {\n    let result = [];\n    for (let i = 0; i < numbers.length; i++) {\n        if (numbers[i] >= 0) result.push(numbers[i]);\n    }\n    return result;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function calculatePower(base, exponent) {\n    let result = 1;\n    for (let i = 0; i < exponent; i++) {\n        result = result * base;\n    }\n    return result;\n}\n", "adversarial", "ai_beginner"),
+
+    ("javascript", "function findMaximum(numbers) {\n    let maximum = numbers[0];\n    for (let i = 1; i < numbers.length; i++) {\n        if (numbers[i] > maximum) maximum = numbers[i];\n    }\n    return maximum;\n}\n", "adversarial", "ai_beginner"),
 ]
 
 def main():
