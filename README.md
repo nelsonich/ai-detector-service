@@ -137,20 +137,25 @@ docker compose run --rm train python -m detector.evaluate data/my_samples.jsonl
 
 ## Results so far
 
-Trained on 152,752 samples (76,365 human, 45,561 plain AI, 30,826 adversarial). Numbers
-below are on the dev part, with 5% of human code flagged in every language. The test part is
-scored once, for the final model; its numbers go here after that run.
+Trained on 152,752 samples (76,365 human, 45,561 plain AI, 30,826 adversarial). Models
+were compared on the dev part, with 5% of human code flagged in every language. The test
+part (14,310 human, 8,231 plain AI, 6,088 adversarial samples) was scored once, for the
+final model.
 
-| Model | AUC | AI caught: plain | AI caught: adversarial |
-|---|---|---|---|
-| Code length only (`n_chars`, `n_lines`) | 0.48 | – | – |
-| Logistic regression, 10 features | 0.77 | 9% | 22% |
-| Logistic regression, 29 features | 0.80 | 15% | 35% |
-| **Gradient boosting, 29 features (served, `hgb-29f-1`)** | **0.93** | **61%** | **66%** |
+| Model | Part | AUC | AI caught: plain | AI caught: adversarial |
+|---|---|---|---|---|
+| Code length only (`n_chars`, `n_lines`) | dev | 0.48 | – | – |
+| Logistic regression, 10 features | dev | 0.77 | 9% | 22% |
+| Logistic regression, 29 features | dev | 0.80 | 15% | 35% |
+| Gradient boosting, 29 features (`hgb-29f-1`) | dev | 0.93 | 61% | 66% |
+| **Gradient boosting, 29 features (served, `hgb-29f-1`)** | **test** | **0.93** | **62%** | **65%** |
 
+- On test 5.0% of human code is flagged, between 4.5% and 5.5% by language: the
+  thresholds chosen on dev hold.
 - One linear model cannot catch plain and adversarial AI at once; gradient boosting can.
-- JavaScript is the weakest language: AUC 0.85, 35% of plain and 46% of adversarial AI caught.
-- Human code from AtCoder (20%) and StarCoder (12%) is flagged more often than 5%.
+- JavaScript is the weakest language: on test AUC 0.85, 35% of plain and 44% of adversarial
+  AI caught.
+- Human code from StarCoder (12%) and AtCoder (8%) is flagged more often than 5%.
 - In the dataset, human C and C++ code from GitHub has the contents of angle brackets
   removed (15% of samples have an empty `#include`), so the C and C++ numbers may flatter
   the model.

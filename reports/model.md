@@ -116,7 +116,7 @@ python 0.8084. The exported trees give sklearn's probabilities exactly on dev (l
 0.0); `tests/golden_predictions.json` holds 200 dev samples, and the service's tests check
 that its loader gives the same probabilities.
 
-Test, run once by Nelson:
+Test, run once:
 
 ```bash
 docker compose run --rm train python -m detector.test_run models/model.json --write
@@ -125,7 +125,31 @@ docker compose run --rm train python -m detector.test_run models/model.json --wr
 | Model | AUC | Human flagged | Plain AI | Adversarial |
 |---|---|---|---|---|
 | hgb-29f-1, dev | 0.926 | 5% (every language) | 61% | 66% |
-| hgb-29f-1, test | TODO | TODO | TODO | TODO |
+| hgb-29f-1, test | 0.926 | 5% (worst language 5%) | 62% | 65% |
+
+Test was scored once, on 2026-12-04, after the model and its thresholds were fixed.
+The test numbers repeat the dev ones, so the thresholds chosen on dev hold on new data.
+
+| Language (test) | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| c | 0.952 | 5% | 81% | 73% |
+| cpp | 0.939 | 5% | 73% | 72% |
+| csharp | 0.928 | 5% | 56% | 67% |
+| java | 0.912 | 5% | 57% | 65% |
+| javascript | 0.853 | 5% | 35% | 44% |
+| python | 0.952 | 5% | 71% | 69% |
+
+| Source (test) | AUC | Human flagged | Plain AI | Adversarial |
+|---|---|---|---|---|
+| ATCODER | 0.952 | 8% | 85% | - |
+| CODEFORCES | 0.962 | 2% | 73% | - |
+| LEETCODE | 0.855 | 7% | 55% | 55% |
+| STARCODER | 0.828 | 12% | 55% | 57% |
+| TACO | 0.990 | 0% | 71% | - |
+| THEVAULT | 0.964 | 2% | 72% | 69% |
+
+AtCoder human code is flagged at 8% on test against 20% on dev: with about 100 samples
+the dev figure was noise, as suspected. StarCoder stays at 12% on both.
 
 ## Sona's demo set
 
